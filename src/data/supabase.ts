@@ -1,0 +1,91 @@
+import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
+import type { AuthUser, Household, Snapshot, TableName, Tables } from '../lib/types'
+import type { DataAdapter, NewHousehold } from './adapter'
+
+// 주의: 이 어댑터는 Supabase 프로젝트가 아직 없어서 실제 DB 로는 돌려보지 못했다.
+// 스키마는 supabase/migrations/0001_init.sql 과 맞춰 두었다.
+
+const snake = (s: string) => s.replace(/[A-Z]/g, (c) => '_' + c.toLowerCase())
+const camel = (s: string) => s.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())
+const mapKeys = (o: Record<string, unknown>, f: (s: string) => string) =>
+  Object.fromEntries(Object.entries(o).map(([k, v]) => [f(k), v]))
+const toRow = (o: object) => mapKeys(o as Record<string, unknown>, snake)
+const fromRow = <T>(o: Record<string, unknown>) => mapKeys(o, camel) as T
+
+const toUser = (u: User): AuthUser => ({ id: u.id, name: (u.email ?? '나').split('@')[0] })
+
+export class SupabaseAdapter implements DataAdapter {
+  mode = 'supabase' as const
+  private sb: SupabaseClient
+
+  constructor(url: string, anonKey: string) {
+    this.sb = createClient(url, anonKey)
+  }
+
+  async getUser() {
+    const { data } = await this.sb.auth.getSession()
+    return data.session ? toUser(data.session.user) : null
+  }
+  async signIn({ email = '', password = '', signUp }: { email?: string; password?: string; signUp?: boolean }) {
+    const { data, error } = signUp
+      ? await this.sb.auth.signUp({ email, password })
+      : await this.sb.auth.signInWithPassword({ email, password })
+    if (error) throw error
+    if (!data.session || !data.user) return { pending: '메일로 보낸 확인 링크를 누른 뒤 다시 로그인해 주세요.' }
+    return toUser(data.user)
+  }
+  async signOut() {
+    await this.sb.auth.signOut()
+  }
+
+  async load(user: AuthUser): Promise<Snapshot | null> {
+    const me = await this.sb.from('members').select('household_id').eq('user_id', user.id).maybeSingle()
+    if (me.error) throw me.error
+    if (!me.data) return null
+    const hid = me.data.household_id as string
+    const [h, members, categories, budgets, transactions] = await Promise.all([
+      this.sb.from('households').select('*').eq('id', hid).single(),
+      this.sb.from('members').select('*').eq('household_id', hid),
+      this.sb.from('categories').select('*').eq('household_id', hid),
+      this.sb.from('budgets').select('*').eq('household_id', hid),
+      this.sb.from('transactions').select('*').eq('household_id', hid),
+    ])
+    for (const r of [h, members, categories, budgets, transactions]) if (r.error) throw r.error
+    const rows = <T>(d: unknown) => (d as Record<string, unknown>[]).map((r) => fromRow<T>(r))
+    return {
+      household: fromRow<Household>(h.data),
+      members: rows(members.data),
+      categories: rows(categories.data),
+      budgets: rows(budgets.data),
+      transactions: rows(transactions.data),
+    }
+  }
+
+  async createHousehold(_user: AuthUser, init: NewHousehold) {
+    const { data, error } = await this.sb.rpc('create_household', {
+      p_app_name: init.appName,
+      p_start_day: init.startDay,
+      p_member_name: init.memberName,
+    })
+    if (error) throw error
+    const r = data as { household: Record<string, unknown>; member_id: string }
+    return { household: fromRow<Household>(r.household), memberId: r.member_id }
+  }
+  async saveHousehold(h: Household) {
+    const { error } = await this.sb
+      .from('households')
+      .update({ app_name: h.appName, start_day: h.startDay })
+      .eq('id', h.id)
+    if (error) throw error
+  }
+  async upsert<T extends TableName>(table: T, rows: Tables[T][]) {
+    if (!rows.length) return
+    const { error } = await this.sb.from(table).upsert(rows.map(toRow))
+    if (error) throw error
+  }
+  async remove(table: TableName, ids: string[]) {
+    if (!ids.length) return
+    const { error } = await this.sb.from(table).delete().in('id', ids)
+    if (error) throw error
+  }
+}
