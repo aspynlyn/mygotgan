@@ -10,7 +10,7 @@ export function Card({ children, className, tone = 'bg-card' }: { children: Reac
 
 export function Page({ title, right, children }: { title: ReactNode; right?: ReactNode; children: ReactNode }) {
   return (
-    <div className="mx-auto flex min-h-full max-w-[480px] flex-col gap-3 px-4 pb-32 pt-[calc(env(safe-area-inset-top)+16px)]">
+    <div className="mx-auto flex min-h-full max-w-[480px] flex-col gap-3 px-4 pb-[calc(env(safe-area-inset-bottom)+152px)] pt-[calc(env(safe-area-inset-top)+16px)]">
       <header className="flex h-11 items-center justify-between px-1">
         <h1 className="text-[22px] font-bold">{title}</h1>
         {right}
