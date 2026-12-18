@@ -1,0 +1,51 @@
+@import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
+@import 'tailwindcss';
+
+/* 디자인 토큰. 색과 모서리는 여기서만 바꾼다. */
+@theme {
+  --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, system-ui, 'Apple SD Gothic Neo',
+    'Noto Sans KR', sans-serif;
+
+  --color-bg: #f2f4f6;
+  --color-card: #ffffff;
+  --color-ink: #191f28;
+  --color-sub: #6b7684;
+  --color-faint: #b0b8c1;
+  --color-line: #e5e8eb;
+  --color-fill: #f2f4f6;
+  --color-brand: #2f6bff;
+  --color-brand-soft: #e9f0ff;
+  --color-danger: #f04452;
+  --color-danger-soft: #ffeeef;
+  --color-good: #0e9f6e;
+  --color-warn: #f59f00;
+
+  --radius-card: 22px;
+  --radius-field: 14px;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+button {
+  cursor: pointer;
+}
+input,
+select,
+button {
+  font: inherit;
+}
+.num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
