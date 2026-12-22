@@ -11,6 +11,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
   const { categories, columns, people, multi, me } = useData()
   const saveTx = useStore((s) => s.saveTx)
   const deleteTx = useStore((s) => s.deleteTx)
+  const saveRule = useStore((s) => s.saveRule)
 
   const [amount, setAmount] = useState(0)
   const [date, setDate] = useState(today())
@@ -21,6 +22,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
   const [payMemberId, setPayMemberId] = useState(me.id)
   const [memo, setMemo] = useState('')
   const [excluded, setExcluded] = useState(false)
+  const [learn, setLearn] = useState(true)
 
   const editing = draft?.tx
   useEffect(() => {
@@ -35,6 +37,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
     setPayMemberId(t?.payMemberId ?? me.id)
     setMemo(t?.memo ?? '')
     setExcluded(t?.excluded ?? false)
+    setLearn(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft])
 
@@ -44,6 +47,8 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
     .sort((a, b) => a.sort - b.sort)
   const isSpend = groupKey === 'fixed' || groupKey === 'variable'
   const canSave = amount > 0 && !!categoryId && !!date
+  // 미분류 기록에 처음 카테고리를 붙일 때, 같은 메모가 다음에 오면 자동으로 분류할지 묻는다.
+  const canLearn = !!editing && !editing.categoryId && !!memo.trim()
 
   const save = () => {
     if (!canSave) return
@@ -59,6 +64,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
       memo: memo.trim(),
       excluded: isSpend && excluded,
     })
+    if (canLearn && learn && categoryId) saveRule(memo.trim(), categoryId)
     onClose()
   }
 
@@ -151,6 +157,16 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
           <TextInput value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="어디서, 무엇을" maxLength={60} />
         </Field>
 
+        {canLearn && (
+          <div className="flex items-center justify-between gap-4 rounded-field bg-fill px-4 py-3">
+            <div className="min-w-0">
+              <div className="text-[15px] font-semibold">다음부터 자동으로 분류</div>
+              <div className="text-[13px] text-sub">메모에 ‘{memo.trim()}’이(가) 들어가면 이 카테고리로 넣어요.</div>
+            </div>
+            <Toggle on={learn} onChange={setLearn} label="다음부터 자동으로 분류" />
+          </div>
+        )}
+
         {isSpend && (
           <div className="flex items-center justify-between gap-4 rounded-field bg-fill px-4 py-3">
             <div>
@@ -165,6 +181,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
           {editing && (
             <Button
               tone="danger"
+              className="shrink-0 whitespace-nowrap"
               onClick={() => {
                 if (confirm('이 기록을 지울까요?')) {
                   deleteTx(editing.id)
