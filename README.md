@@ -1,4 +1,4 @@
-# budget-app
+# 마이곳간 (mygotgan)
 
 개인용 가계부 웹앱(PWA). 계획은 `docs/PLAN.md`, 확정된 결정은 `CLAUDE.md`.
 
@@ -27,5 +27,4 @@ npm run build    # 타입 검사 + 빌드 (dist/)
 
 ## 임시값 (정해지면 바꿀 곳)
 
-- 앱 이름: `src/lib/defaults.ts`, `vite.config.ts`, `index.html`
 - 예산 시작일, 초기 카테고리와 예산 금액: `src/lib/defaults.ts` (앱 안에서는 설정/예산 화면에서 바꾼다)

@@ -3,8 +3,8 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-// 앱 이름은 아직 임시값이다. 정해지면 여기(홈 화면 아이콘 이름)와 설정 화면의 앱 이름을 같이 바꾼다.
-const APP_NAME = '내 가계부'
+// 홈 화면 아이콘 이름. 빌드할 때 고정되므로 설정 화면에서 앱 이름을 바꿔도 따라가지 않는다.
+const APP_NAME = '마이곳간'
 
 export default defineConfig({
   plugins: [
