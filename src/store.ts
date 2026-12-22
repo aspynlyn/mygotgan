@@ -1,0 +1,233 @@
+import { create } from 'zustand'
+import { db } from './data'
+import { DEFAULT_APP_NAME, DEFAULT_START_DAY, seed } from './lib/defaults'
+import { uid } from './lib/format'
+import { periodOf, shiftKey, today } from './lib/period'
+import type { AuthUser, Budget, Category, GroupKey, Household, Member, Snapshot, TableName, Tables, Tx } from './lib/types'
+
+type Status = 'loading' | 'signedOut' | 'ready'
+
+interface State extends Partial<Snapshot> {
+  status: Status
+  user: AuthUser | null
+  /** 저장 실패 같은 알림 한 줄 */
+  notice: string | null
+
+  init(): Promise<void>
+  signIn(a: Parameters<typeof db.signIn>[0]): Promise<string | null>
+  signOut(): Promise<void>
+  resetLocal(): Promise<void>
+  clearNotice(): void
+
+  updateHousehold(patch: Partial<Pick<Household, 'appName' | 'startDay'>>): void
+  saveTx(tx: Omit<Tx, 'id' | 'householdId' | 'createdAt' | 'source' | 'raw'> & { id?: string }): void
+  deleteTx(id: string): void
+  setBudget(period: string, categoryId: string, memberId: string, amount: number): void
+  copyBudgetFromPrev(period: string): number
+  addMember(name: string): void
+  renameMember(id: string, name: string): void
+  removeMember(id: string): string | null
+  addCategory(groupKey: GroupKey, name: string): void
+  updateCategory(id: string, patch: Partial<Pick<Category, 'name' | 'archived'>>): void
+  removeCategory(id: string): void
+}
+
+export const useStore = create<State>((set, get) => {
+  /** 화면은 먼저 바꾸고 저장은 뒤에서 한다. 실패하면 알림만 띄운다. */
+  const bg = (p: Promise<unknown>) =>
+    p.catch((e) => {
+      console.error(e)
+      set({ notice: '저장하지 못했어요. 잠시 후 다시 해 주세요.' })
+    })
+  const put = <T extends TableName>(table: T, rows: Tables[T][]) => {
+    const cur = (get()[table] ?? []) as Tables[T][]
+    const byId = new Map(cur.map((r) => [r.id, r]))
+    for (const r of rows) byId.set(r.id, r)
+    set({ [table]: [...byId.values()] } as Partial<State>)
+    bg(db.upsert(table, rows))
+  }
+  const del = (table: TableName, ids: string[]) => {
+    if (!ids.length) return
+    const gone = new Set(ids)
+    set({ [table]: (get()[table] as { id: string }[]).filter((r) => !gone.has(r.id)) } as Partial<State>)
+    bg(db.remove(table, ids))
+  }
+
+  async function open(user: AuthUser) {
+    let snap = await db.load(user)
+    if (!snap) {
+      // 첫 로그인: 가계부, 본인 구성원, 임시 카테고리와 예산을 만든다.
+      const { household, memberId } = await db.createHousehold(user, {
+        appName: DEFAULT_APP_NAME,
+        startDay: DEFAULT_START_DAY,
+        memberName: user.name,
+      })
+      const s = seed(household.id, memberId, periodOf(today(), household.startDay).key)
+      await db.upsert('categories', s.categories)
+      await db.upsert('budgets', s.budgets)
+      snap = await db.load(user)
+      if (!snap) throw new Error('가계부를 만들지 못했어요.')
+    }
+    set({ ...snap, user, status: 'ready' })
+  }
+
+  return {
+    status: 'loading',
+    user: null,
+    notice: null,
+
+    async init() {
+      try {
+        const user = await db.getUser()
+        if (user) await open(user)
+        else set({ status: 'signedOut' })
+      } catch (e) {
+        console.error(e)
+        set({ status: 'signedOut', notice: '불러오지 못했어요. 다시 로그인해 주세요.' })
+      }
+    },
+    async signIn(a) {
+      const r = await db.signIn(a)
+      if ('pending' in r) return r.pending
+      await open(r)
+      return null
+    },
+    async signOut() {
+      await db.signOut()
+      set({ status: 'signedOut', user: null })
+    },
+    async resetLocal() {
+      await db.reset?.()
+      const { user } = get()
+      if (user) await open(user)
+    },
+    clearNotice: () => set({ notice: null }),
+
+    updateHousehold(patch) {
+      const h = { ...get().household!, ...patch }
+      set({ household: h })
+      bg(db.saveHousehold(h))
+    },
+
+    saveTx(input) {
+      const s = get()
+      const prev = input.id ? s.transactions!.find((t) => t.id === input.id) : undefined
+      const tx: Tx = {
+        source: 'manual',
+        raw: null,
+        createdAt: new Date().toISOString(),
+        ...prev,
+        ...input,
+        id: input.id ?? uid(),
+        householdId: s.household!.id,
+      }
+      put('transactions', [tx])
+    },
+    deleteTx: (id) => del('transactions', [id]),
+
+    setBudget(period, categoryId, memberId, amount) {
+      const s = get()
+      const cur = s.budgets!.find((b) => b.period === period && b.categoryId === categoryId && b.memberId === memberId)
+      if (amount <= 0) {
+        if (cur) del('budgets', [cur.id])
+        return
+      }
+      if (cur?.amount === amount) return
+      put('budgets', [{ id: cur?.id ?? uid(), householdId: s.household!.id, period, categoryId, memberId, amount }])
+    },
+    copyBudgetFromPrev(period) {
+      const s = get()
+      const prev = s.budgets!.filter((b) => b.period === shiftKey(period, -1))
+      const has = new Set(s.budgets!.filter((b) => b.period === period).map((b) => b.categoryId + b.memberId))
+      const rows: Budget[] = prev
+        .filter((b) => !has.has(b.categoryId + b.memberId))
+        .map((b) => ({ ...b, id: uid(), period }))
+      if (rows.length) put('budgets', rows)
+      return rows.length
+    },
+
+    addMember(name) {
+      const s = get()
+      const members = s.members!
+      const rows: Member[] = [
+        {
+          id: uid(),
+          householdId: s.household!.id,
+          name,
+          kind: 'person',
+          sort: Math.max(0, ...members.filter((m) => m.kind === 'person').map((m) => m.sort)) + 1,
+          userId: null,
+        },
+      ]
+      // 사람이 2명이 되는 순간 "공동"을 같이 만든다.
+      if (!members.some((m) => m.kind === 'shared'))
+        rows.push({ id: uid(), householdId: s.household!.id, name: '공동', kind: 'shared', sort: 999, userId: null })
+      put('members', rows)
+    },
+    renameMember(id, name) {
+      const m = get().members!.find((x) => x.id === id)
+      if (m && name.trim()) put('members', [{ ...m, name: name.trim() }])
+    },
+    removeMember(id) {
+      const s = get()
+      const m = s.members!.find((x) => x.id === id)
+      if (!m) return null
+      if (m.userId) return '로그인한 본인은 지울 수 없어요.'
+      const used = (ids: string[]) =>
+        s.transactions!.some((t) => ids.includes(t.memberId) || (t.payMemberId && ids.includes(t.payMemberId))) ||
+        s.budgets!.some((b) => ids.includes(b.memberId))
+      if (used([id])) return '이 사람으로 적은 기록이나 예산이 있어서 지울 수 없어요.'
+      const ids = [id]
+      // 다시 혼자가 되면 쓰지 않은 "공동"도 같이 지운다.
+      const peopleLeft = s.members!.filter((x) => x.kind === 'person' && x.id !== id).length
+      const shared = s.members!.find((x) => x.kind === 'shared')
+      if (peopleLeft <= 1 && shared && !used([shared.id])) ids.push(shared.id)
+      del('members', ids)
+      return null
+    },
+
+    addCategory(groupKey, name) {
+      const s = get()
+      const same = s.categories!.filter((c) => c.groupKey === groupKey)
+      put('categories', [
+        {
+          id: uid(),
+          householdId: s.household!.id,
+          groupKey,
+          name,
+          sort: Math.max(-1, ...same.map((c) => c.sort)) + 1,
+          archived: false,
+        },
+      ])
+    },
+    updateCategory(id, patch) {
+      const c = get().categories!.find((x) => x.id === id)
+      if (c) put('categories', [{ ...c, ...patch }])
+    },
+    removeCategory(id) {
+      const s = get()
+      const used = s.transactions!.some((t) => t.categoryId === id) || s.budgets!.some((b) => b.categoryId === id)
+      // 쓰인 적이 있으면 숨기기만 한다(지난 기록이 깨지지 않게).
+      if (used) get().updateCategory(id, { archived: true })
+      else del('categories', [id])
+    },
+  }
+})
+
+/** 준비가 끝난 뒤(status === 'ready')의 화면에서 쓰는 선택자 모음 */
+export function useData() {
+  const household = useStore((s) => s.household!)
+  const members = useStore((s) => s.members!)
+  const categories = useStore((s) => s.categories!)
+  const budgets = useStore((s) => s.budgets!)
+  const transactions = useStore((s) => s.transactions!)
+  const user = useStore((s) => s.user!)
+  const people = members.filter((m) => m.kind === 'person').sort((a, b) => a.sort - b.sort)
+  /** 사람이 2명 이상일 때만 "누가", "누구 카드", 공동 열, 사람별 합계를 보여준다. */
+  const multi = people.length > 1
+  const me = people.find((m) => m.userId === user.id) ?? people[0]
+  /** 예산 열과 "누가" 선택지: 사람들 + 공동 */
+  const columns = multi ? [...people, ...members.filter((m) => m.kind === 'shared')] : [me]
+  const activeCategories = categories.filter((c) => !c.archived).sort((a, b) => a.sort - b.sort)
+  return { household, members, people, columns, multi, me, categories, activeCategories, budgets, transactions }
+}
