@@ -17,9 +17,17 @@ const toUser = (u: User): AuthUser => ({ id: u.id, name: (u.email ?? '나').spli
 export class SupabaseAdapter implements DataAdapter {
   mode = 'supabase' as const
   private sb: SupabaseClient
+  collectUrl: string
 
   constructor(url: string, anonKey: string) {
     this.sb = createClient(url, anonKey)
+    this.collectUrl = `${url}/functions/v1/collect`
+  }
+
+  async createCollectToken() {
+    const { data, error } = await this.sb.rpc('create_collect_token')
+    if (error) throw error
+    return data as string
   }
 
   async getUser() {
