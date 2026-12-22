@@ -1,9 +1,10 @@
 import { create } from 'zustand'
 import { db } from './data'
 import { DEFAULT_APP_NAME, DEFAULT_START_DAY, seed } from './lib/defaults'
+import { matchRule } from '../supabase/functions/_shared/rules'
 import { uid } from './lib/format'
 import { periodOf, shiftKey, today } from './lib/period'
-import type { AuthUser, Budget, Category, GroupKey, Household, Member, Snapshot, TableName, Tables, Tx } from './lib/types'
+import type { AuthUser, Budget, Category, GroupKey, Household, Member, Rule, Snapshot, TableName, Tables, Tx } from './lib/types'
 
 type Status = 'loading' | 'signedOut' | 'ready'
 
@@ -30,6 +31,9 @@ interface State extends Partial<Snapshot> {
   addCategory(groupKey: GroupKey, name: string): void
   updateCategory(id: string, patch: Partial<Pick<Category, 'name' | 'archived'>>): void
   removeCategory(id: string): void
+  /** 규칙을 만들거나(같은 키워드면 카테고리만 바꿈) 미분류 기록 중 맞는 것에 바로 적용한다. 적용한 기록 수를 돌려준다. */
+  saveRule(keyword: string, categoryId: string): number
+  removeRule(id: string): void
 }
 
 export const useStore = create<State>((set, get) => {
@@ -211,6 +215,22 @@ export const useStore = create<State>((set, get) => {
       if (used) get().updateCategory(id, { archived: true })
       else del('categories', [id])
     },
+
+    saveRule(keyword, categoryId) {
+      const s = get()
+      const k = keyword.trim()
+      if (!k) return 0
+      const cur = s.rules!.find((r) => r.keyword === k)
+      const rule: Rule = cur
+        ? { ...cur, categoryId }
+        : { id: uid(), householdId: s.household!.id, keyword: k, categoryId, createdAt: new Date().toISOString() }
+      put('rules', [rule])
+      const rules = [...s.rules!.filter((r) => r.id !== rule.id), rule]
+      const fixed = s.transactions!.filter((t) => !t.categoryId && matchRule(t.memo, rules)?.id === rule.id).map((t) => ({ ...t, categoryId }))
+      if (fixed.length) put('transactions', fixed)
+      return fixed.length
+    },
+    removeRule: (id) => del('rules', [id]),
   }
 })
 
@@ -221,6 +241,7 @@ export function useData() {
   const categories = useStore((s) => s.categories!)
   const budgets = useStore((s) => s.budgets!)
   const transactions = useStore((s) => s.transactions!)
+  const rules = useStore((s) => s.rules!)
   const user = useStore((s) => s.user!)
   const people = members.filter((m) => m.kind === 'person').sort((a, b) => a.sort - b.sort)
   /** 사람이 2명 이상일 때만 "누가", "누구 카드", 공동 열, 사람별 합계를 보여준다. */
@@ -229,5 +250,5 @@ export function useData() {
   /** 예산 열과 "누가" 선택지: 사람들 + 공동 */
   const columns = multi ? [...people, ...members.filter((m) => m.kind === 'shared')] : [me]
   const activeCategories = categories.filter((c) => !c.archived).sort((a, b) => a.sort - b.sort)
-  return { household, members, people, columns, multi, me, categories, activeCategories, budgets, transactions }
+  return { household, members, people, columns, multi, me, categories, activeCategories, budgets, transactions, rules }
 }

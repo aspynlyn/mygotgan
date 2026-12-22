@@ -34,7 +34,9 @@ export class LocalAdapter implements DataAdapter {
     localStorage.removeItem(USER_KEY)
   }
   async load() {
-    return read<Snapshot>(DATA_KEY)
+    const s = read<Snapshot>(DATA_KEY)
+    // 규칙이 생기기 전에 저장된 데이터에는 rules 가 없다.
+    return s && { ...s, rules: s.rules ?? [] }
   }
   async createHousehold(user: AuthUser, init: NewHousehold) {
     const household: Household = {
@@ -50,6 +52,7 @@ export class LocalAdapter implements DataAdapter {
       categories: [],
       budgets: [],
       transactions: [],
+      rules: [],
     }
     write(DATA_KEY, snap)
     return { household, memberId }
@@ -61,7 +64,7 @@ export class LocalAdapter implements DataAdapter {
   async upsert<T extends TableName>(table: T, rows: Tables[T][]) {
     const s = read<Snapshot>(DATA_KEY)
     if (!s) return
-    const list = s[table] as Tables[T][]
+    const list = (s[table] ?? []) as Tables[T][]
     const byId = new Map(list.map((r) => [r.id, r]))
     for (const r of rows) byId.set(r.id, r)
     write(DATA_KEY, { ...s, [table]: [...byId.values()] })
@@ -70,7 +73,7 @@ export class LocalAdapter implements DataAdapter {
     const s = read<Snapshot>(DATA_KEY)
     if (!s) return
     const gone = new Set(ids)
-    write(DATA_KEY, { ...s, [table]: (s[table] as { id: string }[]).filter((r) => !gone.has(r.id)) })
+    write(DATA_KEY, { ...s, [table]: ((s[table] ?? []) as { id: string }[]).filter((r) => !gone.has(r.id)) })
   }
   async reset() {
     localStorage.removeItem(DATA_KEY)

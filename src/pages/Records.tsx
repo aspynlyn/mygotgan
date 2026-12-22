@@ -17,6 +17,7 @@ export function Records() {
   const [day, setDay] = useState<string | null>(null)
   const [who, setWho] = useState<string | null>(null)
   const [draft, setDraft] = useState<TxDraft | null>(null)
+  const [onlyUncat, setOnlyUncat] = useState(false)
 
   const period = periodByKey(key, household.startDay)
   const a = dailyAllowance(transactions, categories, budgets, period, t)
@@ -28,8 +29,10 @@ export function Records() {
   const totalSpent = periodTx.filter((x) => isSpending(x, g)).reduce((s, x) => s + x.amount, 0)
   const byDate = spentByDate(periodTx, categories, period)
 
+  const uncatCount = periodTx.filter((x) => !x.categoryId).length
   const shown = periodTx
     .filter((x) => view === 'list' || !day || x.date === day)
+    .filter((x) => !onlyUncat || !x.categoryId)
     .sort((x, y) => (x.date === y.date ? y.createdAt.localeCompare(x.createdAt) : y.date.localeCompare(x.date)))
   const dates = [...new Set(shown.map((x) => x.date))]
 
@@ -90,6 +93,20 @@ export function Records() {
           { value: 'calendar', label: '달력' },
         ]}
       />
+
+      {(uncatCount > 0 || onlyUncat) && (
+        <button
+          onClick={() => setOnlyUncat(!onlyUncat)}
+          aria-pressed={onlyUncat}
+          className={cx(
+            'flex h-12 items-center justify-between rounded-field px-4 text-[15px] font-semibold',
+            onlyUncat ? 'bg-ink text-white' : 'bg-card text-ink',
+          )}
+        >
+          <span>{onlyUncat ? '미분류만 보는 중' : `미분류 ${uncatCount}건`}</span>
+          <span className={cx('text-[13px]', onlyUncat ? 'text-white/70' : 'text-sub')}>{onlyUncat ? '모두 보기' : '눌러서 분류하기'}</span>
+        </button>
+      )}
 
       {view === 'calendar' && (
         <Card className="px-3">

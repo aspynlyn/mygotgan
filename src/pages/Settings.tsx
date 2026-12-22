@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Button, Card, Chip, Page, Segmented, TextInput } from '../components/ui'
 import { db } from '../data'
-import { GROUPS, type GroupKey } from '../lib/types'
+import { GROUP_LABEL, GROUPS, type GroupKey } from '../lib/types'
 import { useData, useStore } from '../store'
 
 const START_DAYS = [1, 10, 15, 20, 25]
@@ -123,6 +123,8 @@ export function Settings() {
         <P>기록이나 예산에 쓰인 카테고리는 지우면 숨겨지기만 해요.</P>
       </Card>
 
+      <RulesCard />
+
       {db.createCollectToken && db.collectUrl && <CollectCard url={db.collectUrl} create={db.createCollectToken.bind(db)} />}
 
       <Card>
@@ -150,6 +152,74 @@ export function Settings() {
         </div>
       </Card>
     </Page>
+  )
+}
+
+/** 자동 분류 규칙: 메모에 키워드가 들어가면 그 카테고리로 넣는다. */
+function RulesCard() {
+  const { rules, categories, activeCategories } = useData()
+  const s = useStore()
+  const [keyword, setKeyword] = useState('')
+  const [categoryId, setCategoryId] = useState('')
+  const [msg, setMsg] = useState<string | null>(null)
+  const catName = new Map(categories.map((c) => [c.id, c.name]))
+  const list = [...rules].sort((a, b) => a.keyword.localeCompare(b.keyword, 'ko'))
+
+  return (
+    <Card>
+      <H>자동 분류</H>
+      <P>메모(가게 이름, 받는 사람)에 키워드가 들어가면 그 카테고리로 넣어요. 미분류 기록을 고칠 때도 만들 수 있어요.</P>
+      {list.length > 0 && (
+        <ul className="mt-2 divide-y divide-line">
+          {list.map((r) => (
+            <li key={r.id} className="flex items-center gap-2 py-1">
+              <span className="min-w-0 flex-1 truncate text-[15px]">
+                <span className="font-semibold">{r.keyword}</span>
+                <span className="text-sub"> → {catName.get(r.categoryId) ?? '지운 카테고리'}</span>
+              </span>
+              <RowButton onClick={() => s.removeRule(r.id)}>지우기</RowButton>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="mt-3 flex flex-col gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!keyword.trim() || !categoryId) return
+          const n = s.saveRule(keyword, categoryId)
+          setMsg(n ? `미분류 기록 ${n}건에도 바로 넣었어요.` : null)
+          setKeyword('')
+        }}
+      >
+        <div className="flex gap-2">
+          <TextInput value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="키워드" aria-label="키워드" maxLength={30} className="h-11 min-w-0 flex-1" />
+          <select
+            value={categoryId}
+            onChange={(e) => setCategoryId(e.target.value)}
+            aria-label="카테고리"
+            className="h-13 w-36 shrink-0 rounded-field bg-fill px-3 text-[15px] outline-none"
+          >
+            <option value="">카테고리</option>
+            {GROUPS.map((g) => (
+              <optgroup key={g.key} label={GROUP_LABEL[g.key]}>
+                {activeCategories
+                  .filter((c) => c.groupKey === g.key)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+        <Button tone="soft" full disabled={!keyword.trim() || !categoryId} className="h-11 text-[14px]">
+          규칙 추가
+        </Button>
+      </form>
+      {msg && <P>{msg}</P>}
+    </Card>
   )
 }
 

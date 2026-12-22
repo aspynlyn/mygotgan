@@ -53,11 +53,20 @@ export interface Tx {
   /** 누구 카드 */
   payMemberId: string | null
   memo: string
-  /** manual: 손 입력. 2단계에서 sms 가 추가된다. */
+  /** manual: 손 입력. notification: 단축어로 받은 알림. */
   source: string
   raw: string | null
   /** 예산 제외 */
   excluded: boolean
+  createdAt: string
+}
+
+/** 자동 분류 규칙: 메모(가맹점·받는 사람)에 keyword 가 들어가면 categoryId 로 분류한다. */
+export interface Rule {
+  id: string
+  householdId: string
+  keyword: string
+  categoryId: string
   createdAt: string
 }
 
@@ -67,6 +76,7 @@ export interface Snapshot {
   categories: Category[]
   budgets: Budget[]
   transactions: Tx[]
+  rules: Rule[]
 }
 
 export interface Tables {
@@ -74,6 +84,7 @@ export interface Tables {
   categories: Category
   budgets: Budget
   transactions: Tx
+  rules: Rule
 }
 export type TableName = keyof Tables
 
