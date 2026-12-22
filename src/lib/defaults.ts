@@ -2,7 +2,7 @@ import { uid } from './format'
 import type { Budget, Category, GroupKey } from './types'
 
 // 아직 정해지지 않은 값들. 전부 설정 화면에서 바꿀 수 있다.
-export const DEFAULT_APP_NAME = '내 가계부'
+export const DEFAULT_APP_NAME = '마이곳간'
 export const DEFAULT_START_DAY = 1
 
 /** 이름 뒤 숫자는 임시 예산 금액(원). 없으면 0 */
