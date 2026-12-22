@@ -123,6 +123,8 @@ export function Settings() {
         <P>기록이나 예산에 쓰인 카테고리는 지우면 숨겨지기만 해요.</P>
       </Card>
 
+      {db.createCollectToken && db.collectUrl && <CollectCard url={db.collectUrl} create={db.createCollectToken.bind(db)} />}
+
       <Card>
         <H>저장 위치</H>
         <P>
@@ -148,6 +150,66 @@ export function Settings() {
         </div>
       </Card>
     </Page>
+  )
+}
+
+/** 단축어가 알림을 보낼 주소와 수집 키. 키는 만들 때 한 번만 보인다. */
+function CollectCard({ url, create }: { url: string; create: () => Promise<string> }) {
+  const [token, setToken] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+
+  const make = async () => {
+    if (!confirm('새 키를 만들면 이전 키로는 더 이상 기록되지 않아요. 만들까요?')) return
+    setBusy(true)
+    setErr(null)
+    try {
+      setToken(await create())
+    } catch (e) {
+      console.error(e)
+      setErr('키를 만들지 못했어요. 잠시 뒤에 다시 해 주세요.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card>
+      <H>단축어 연결</H>
+      <P>토스·농협 알림을 단축어로 보내면 자동으로 기록해요. 단축어에 아래 주소와 키를 넣어 주세요.</P>
+      <CopyRow label="주소" value={url} />
+      {token && (
+        <>
+          <CopyRow label="키" value={token} />
+          <P>키는 지금 한 번만 보여요. 단축어에 넣은 뒤에는 다시 볼 수 없어요.</P>
+        </>
+      )}
+      {err && <p className="mt-2 text-[13px] text-danger">{err}</p>}
+      <Button tone="soft" full className="mt-3" disabled={busy} onClick={() => void make()}>
+        {token ? '키 다시 만들기' : '키 만들기'}
+      </Button>
+    </Card>
+  )
+}
+
+function CopyRow({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="mt-3 flex items-center gap-2">
+      <span className="w-8 shrink-0 text-[13px] font-semibold text-sub">{label}</span>
+      <code className="min-w-0 flex-1 truncate rounded-xl bg-fill px-3 py-2.5 text-[13px]">{value}</code>
+      <button
+        onClick={() => {
+          void navigator.clipboard.writeText(value).then(() => {
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1500)
+          })
+        }}
+        className="h-10 shrink-0 rounded-xl px-3 text-[13px] font-semibold text-brand active:bg-fill"
+      >
+        {copied ? '복사됨' : '복사'}
+      </button>
+    </div>
   )
 }
 
