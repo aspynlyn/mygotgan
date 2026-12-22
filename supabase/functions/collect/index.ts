@@ -2,6 +2,7 @@
 // 요청: POST, 헤더 Authorization: Bearer <수집 키>, 본문 JSON {"text": "..."} 또는 글 그대로.
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { parseNotification } from '../_shared/parse.ts'
+import { matchRule } from '../_shared/rules.ts'
 
 const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
 const DUP_WINDOW_MS = 2 * 60 * 1000
@@ -70,12 +71,17 @@ Deno.serve(async (req) => {
     return json(200, { status })
   }
 
+  // 자동 분류 규칙이 맞으면 카테고리를 붙이고, 없으면 미분류로 둔다.
+  const { data: rules, error: rulesErr } = await sb.from('rules').select('keyword, category_id').eq('household_id', key.household_id)
+  if (rulesErr) return json(500, { error: rulesErr.message })
+  const rule = matchRule(parsed.memo, (rules ?? []).map((r) => ({ keyword: r.keyword as string, categoryId: r.category_id as string })))
+
   const { data: tx, error: txErr } = await sb
     .from('transactions')
     .insert({
       household_id: key.household_id,
       date: parsed.date,
-      category_id: null,
+      category_id: rule?.categoryId ?? null,
       amount: parsed.amount,
       member_id: key.member_id,
       pay_method: parsed.payMethod,
@@ -92,5 +98,5 @@ Deno.serve(async (req) => {
   }
   const { error } = await sb.from('inbox').insert({ ...base, status: 'recorded', transaction_id: tx.id })
   if (error) return json(500, { error: error.message })
-  return json(200, { status: 'recorded', amount: parsed.amount, memo: parsed.memo })
+  return json(200, { status: 'recorded', amount: parsed.amount, memo: parsed.memo, categorized: !!rule })
 })
