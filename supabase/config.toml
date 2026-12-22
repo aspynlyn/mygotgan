@@ -382,3 +382,7 @@ s3_region = "env(S3_REGION)"
 s3_access_key = "env(S3_ACCESS_KEY)"
 # Configures AWS_SECRET_ACCESS_KEY for S3 bucket
 s3_secret_key = "env(S3_SECRET_KEY)"
+
+[functions.collect]
+# 단축어는 Supabase 로그인 없이 수집 키로만 부른다. 키 확인은 함수 안에서 한다.
+verify_jwt = false
