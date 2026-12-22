@@ -51,14 +51,15 @@ export class SupabaseAdapter implements DataAdapter {
     if (me.error) throw me.error
     if (!me.data) return null
     const hid = me.data.household_id as string
-    const [h, members, categories, budgets, transactions] = await Promise.all([
+    const [h, members, categories, budgets, transactions, rules] = await Promise.all([
       this.sb.from('households').select('*').eq('id', hid).single(),
       this.sb.from('members').select('*').eq('household_id', hid),
       this.sb.from('categories').select('*').eq('household_id', hid),
       this.sb.from('budgets').select('*').eq('household_id', hid),
       this.sb.from('transactions').select('*').eq('household_id', hid),
+      this.sb.from('rules').select('*').eq('household_id', hid),
     ])
-    for (const r of [h, members, categories, budgets, transactions]) if (r.error) throw r.error
+    for (const r of [h, members, categories, budgets, transactions, rules]) if (r.error) throw r.error
     const rows = <T>(d: unknown) => (d as Record<string, unknown>[]).map((r) => fromRow<T>(r))
     return {
       household: fromRow<Household>(h.data),
@@ -66,6 +67,7 @@ export class SupabaseAdapter implements DataAdapter {
       categories: rows(categories.data),
       budgets: rows(budgets.data),
       transactions: rows(transactions.data),
+      rules: rows(rules.data),
     }
   }
 
