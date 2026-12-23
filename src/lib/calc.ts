@@ -1,5 +1,5 @@
-import { diffDays, type Period } from './period'
-import type { Budget, Category, GroupKey, Tx } from './types'
+import { diffDays, type Period } from './period.ts'
+import type { Budget, Category, GroupKey, Tx } from './types.ts'
 
 export const inPeriod = (t: Tx, p: Period) => t.date >= p.start && t.date <= p.end
 

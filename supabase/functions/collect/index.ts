@@ -3,6 +3,8 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { parseNotification } from '../_shared/parse.ts'
 import { matchRule } from '../_shared/rules.ts'
+import { paymentNotice } from '../_shared/notice.ts'
+import { periodOf } from '../../../src/lib/period.ts'
 
 const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
 const DUP_WINDOW_MS = 2 * 60 * 1000
@@ -98,5 +100,51 @@ Deno.serve(async (req) => {
   }
   const { error } = await sb.from('inbox').insert({ ...base, status: 'recorded', transaction_id: tx.id })
   if (error) return json(500, { error: error.message })
-  return json(200, { status: 'recorded', amount: parsed.amount, memo: parsed.memo, categorized: !!rule })
+
+  const categoryId = rule?.categoryId ?? null
+  let message: string
+  try {
+    message = await buildNotice(key.household_id, { amount: parsed.amount, memo: parsed.memo, categoryId, date: parsed.date })
+  } catch (e) {
+    // 알림 문장을 못 만들어도 기록은 이미 됐으니 짧은 문장으로 대신한다.
+    console.error(e)
+    message = `${parsed.amount.toLocaleString('ko-KR')}원 기록했어요.`
+  }
+  return json(200, { status: 'recorded', amount: parsed.amount, memo: parsed.memo, categorized: !!rule, message })
 })
+
+/** 단축어가 띄울 결제 직후 알림 한 줄. 앱 홈과 같은 "오늘 쓸 돈" 계산을 쓴다. */
+async function buildNotice(householdId: string, tx: { amount: number; memo: string; categoryId: string | null; date: string }) {
+  const today = kstToday()
+  const { data: h, error: hErr } = await sb.from('households').select('start_day').eq('id', householdId).single()
+  if (hErr) throw hErr
+  const p = periodOf(today, h.start_day as number)
+  const [cats, buds, txs] = await Promise.all([
+    sb.from('categories').select('id, name, group_key').eq('household_id', householdId),
+    sb.from('budgets').select('*').eq('household_id', householdId).eq('period', p.key),
+    sb.from('transactions').select('*').eq('household_id', householdId).gte('date', p.start).lte('date', p.end),
+  ])
+  for (const r of [cats, buds, txs]) if (r.error) throw r.error
+  return paymentNotice({
+    tx,
+    startDay: h.start_day as number,
+    today,
+    categories: (cats.data ?? []).map((c) => ({ id: c.id, name: c.name, groupKey: c.group_key })),
+    budgets: (buds.data ?? []).map((b) => ({ id: b.id, householdId, period: b.period, categoryId: b.category_id, memberId: b.member_id, amount: Number(b.amount) })),
+    transactions: (txs.data ?? []).map((t) => ({
+      id: t.id,
+      householdId,
+      date: t.date,
+      categoryId: t.category_id,
+      amount: Number(t.amount),
+      memberId: t.member_id,
+      payMethod: t.pay_method,
+      payMemberId: t.pay_member_id,
+      memo: t.memo,
+      source: t.source,
+      raw: t.raw,
+      excluded: t.excluded,
+      createdAt: t.created_at,
+    })),
+  })
+}
