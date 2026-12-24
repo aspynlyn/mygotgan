@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Account, Snapshot, Tx } from './lib/types'
+import type { Account, Category, Snapshot, Tx } from './lib/types'
 
 // #10 앱이 다시 보이면 데이터를 다시 불러온다. 계약: store 에 refresh(): Promise<boolean>(화면에 넣었으면 true, 실패·버림이면 false).
 // 로그인 상태(status 'ready' + user)일 때만 db.load 를 부르고, 받는 동안 status 를 바꾸지 않는다(화면 깜빡임 없음).
@@ -161,5 +161,327 @@ describe('saveRule: 확인함 출금을 내 계좌 이동으로 바꿀 때', () 
     const t = useStore.getState().transactions!.find((x) => x.id === 'out')!
     expect(t).toMatchObject({ kind: 'transfer', toAccountId: 'toss', createdAt: '2026-12-25T01:02:00.000Z' })
     expect(mergeDeposit).not.toHaveBeenCalled()
+  })
+
+  it('이동 규칙은 이름이 겹치는 미분류 카드 결제와 같은 계좌 출금에는 붙지 않는다', () => {
+    const card: Tx = { ...out, id: 'card', accountId: 'toss', merchant: '홍길동네 분식', payMethod: 'card', review: false, amount: 9000 }
+    const same: Tx = { ...out, id: 'same', accountId: 'toss', merchant: '홍길동', amount: 1000 }
+    useStore.setState({ transactions: [out, card, same] })
+    expect(useStore.getState().saveRule('홍길동', { action: 'transfer', toAccountId: 'toss' })).toBe(1)
+    const byId = (id: string) => useStore.getState().transactions!.find((x) => x.id === id)!
+    expect(byId('out').kind).toBe('transfer')
+    expect(byId('card')).toMatchObject({ kind: 'expense', toAccountId: null, categoryId: null })
+    expect(byId('same')).toMatchObject({ kind: 'expense', toAccountId: null, review: true })
+  })
+})
+
+// 3번 묶음 확인함. 계약:
+// - saveRule(keyword, { action: 'category', categoryId }):
+//   카테고리가 income 묶음이면 "kind income, review true, 카테고리 없음, offsetOf 없음" 기록 중 가게가 맞는 것에 붙이고 review 를 끈다.
+//   그 밖의 카테고리면 지금처럼 카테고리 없는 지출에만 붙인다. 적용한 기록 수를 돌려준다.
+// - resolveInbox(id, choice, learn): lib/inbox.ts 의 resolveInbox 결과로 기록을 고치거나(put) 지우고(del),
+//   규칙이 있으면 그다음 saveRule 을 부른다(같은 가게 다른 미분류 기록도 같이 처리된다).
+// - applyTransfer 는 lib/inbox.ts 로 옮기고 store 에서 다시 내보낸다.
+describe('확인함', () => {
+  const accounts: Account[] = [
+    { id: 'nh', householdId: 'h', memberId: 'm', name: '농협', role: 'salary', bank: '농협', matchText: '', balance: null, balanceAt: null, sort: 0, archived: false, createdAt: '' },
+    { id: 'toss', householdId: 'h', memberId: 'm', name: '토스', role: 'living', bank: '토스뱅크', matchText: '', balance: null, balanceAt: null, sort: 1, archived: false, createdAt: '' },
+  ]
+  const categories: Category[] = [
+    { id: 'food', householdId: 'h', groupKey: 'living', name: '식비', sort: 0, archived: false },
+    { id: 'salary', householdId: 'h', groupKey: 'income', name: '월급', sort: 0, archived: false },
+  ]
+  const tx = (id: string, more: Partial<Tx> = {}): Tx => ({
+    id, householdId: 'h', date: '2026-12-20', kind: 'expense', accountId: 'toss', toAccountId: null, categoryId: null, amount: 10000,
+    merchant: '', canceledAt: null, offsetOf: null, review: false, memberId: 'm', payMethod: 'card', payMemberId: null, memo: '',
+    source: 'notification', raw: null, excluded: false, createdAt: '2026-12-20T01:00:00.000Z', ...more,
+  })
+  const spend = tx('spend', { merchant: '회사' })
+  const dep = tx('dep', { kind: 'income', accountId: 'nh', payMethod: 'transfer', merchant: '회사', review: true, amount: 2500000 })
+  const s = () => useStore.getState()
+  const find = (id: string) => s().transactions!.find((t) => t.id === id)
+
+  const setup = (transactions: Tx[]) =>
+    useStore.setState({ ...snap('처음'), accounts, categories, transactions, rules: [], user, status: 'ready', notice: null })
+
+  beforeEach(() => {
+    vi.mocked(db.remove).mockClear()
+    upsert.mockClear()
+  })
+
+  it('수입 카테고리 규칙은 확인 전 입금에만 붙는다', () => {
+    setup([spend, dep])
+    expect(s().saveRule('회사', { action: 'category', categoryId: 'salary' })).toBe(1)
+    expect(find('dep')).toMatchObject({ categoryId: 'salary', review: false })
+    expect(find('spend')).toMatchObject({ categoryId: null })
+  })
+
+  it('지출 카테고리 규칙은 지출에만 붙는다', () => {
+    setup([spend, dep])
+    expect(s().saveRule('회사', { action: 'category', categoryId: 'food' })).toBe(1)
+    expect(find('spend')).toMatchObject({ categoryId: 'food' })
+    expect(find('dep')).toMatchObject({ categoryId: null, review: true })
+  })
+
+  it('더치페이로 처리한 입금(offsetOf 있음)에는 수입 규칙이 붙지 않는다', () => {
+    const dutch = tx('dutch', { kind: 'income', merchant: '회사', offsetOf: 'spend', review: true })
+    setup([dutch])
+    expect(s().saveRule('회사', { action: 'category', categoryId: 'salary' })).toBe(0)
+    expect(find('dutch')).toMatchObject({ categoryId: null })
+  })
+
+  it('출금을 내 계좌로 옮긴 돈으로 처리하면 이동이 되고 규칙이 생긴다', () => {
+    const out = tx('out', { accountId: 'nh', payMethod: 'transfer', merchant: '홍길동', review: true, amount: 300000 })
+    setup([out])
+    s().resolveInbox('out', { type: 'transfer', toAccountId: 'toss' }, true)
+    expect(find('out')).toMatchObject({ kind: 'transfer', toAccountId: 'toss', review: false })
+    expect(s().rules).toHaveLength(1)
+    expect(s().rules![0]).toMatchObject({ keyword: '홍길동', action: 'transfer', toAccountId: 'toss' })
+  })
+
+  it('입금을 월급으로 처리하면 수입이 되고 수입 규칙이 생긴다', () => {
+    setup([dep])
+    s().resolveInbox('dep', { type: 'income', categoryId: 'salary' }, true)
+    expect(find('dep')).toMatchObject({ kind: 'income', categoryId: 'salary', review: false })
+    expect(s().rules![0]).toMatchObject({ keyword: '회사', action: 'category', categoryId: 'salary' })
+  })
+
+  it('입금을 수입으로 처리해도 같은 이름의 지출 규칙은 덮지 않는다', () => {
+    const shop = tx('shop', { kind: 'income', accountId: 'toss', payMethod: 'transfer', merchant: '쿠팡', review: true })
+    useStore.setState({ ...snap('처음'), accounts, categories, transactions: [shop], user, status: 'ready', notice: null,
+      rules: [{ id: 'r1', householdId: 'h', keyword: '쿠팡', action: 'category', categoryId: 'food', toAccountId: null, createdAt: '' }] })
+    s().resolveInbox('shop', { type: 'income', categoryId: 'salary' }, true)
+    expect(find('shop')).toMatchObject({ kind: 'income', categoryId: 'salary', review: false })
+    expect(s().rules).toEqual([expect.objectContaining({ id: 'r1', categoryId: 'food' })])
+  })
+
+  it('지출 카테고리로 배울 때 같은 이름의 수입 규칙은 덮지 않는다. 설정에서 직접 고치면 바꾼다', () => {
+    const spendCo = tx('sc', { merchant: '회사' })
+    const rule = { id: 'r1', householdId: 'h', keyword: '회사', action: 'category' as const, categoryId: 'salary', toAccountId: null, createdAt: '' }
+    useStore.setState({ ...snap('처음'), accounts, categories, transactions: [spendCo], user, status: 'ready', notice: null, rules: [rule] })
+    s().resolveInbox('sc', { type: 'expense', categoryId: 'food' }, true)
+    expect(find('sc')).toMatchObject({ categoryId: 'food' })
+    expect(s().rules![0]).toMatchObject({ categoryId: 'salary' })
+    expect(s().saveRule('회사', { action: 'category', categoryId: 'food' }, true)).toBe(0)
+    expect(s().rules![0]).toMatchObject({ categoryId: 'salary' })
+    s().saveRule('회사', { action: 'category', categoryId: 'food' })
+    expect(s().rules![0]).toMatchObject({ id: 'r1', categoryId: 'food' })
+  })
+
+  it('더치페이로 처리하면 지출에 연결하고 규칙은 만들지 않는다', () => {
+    const meal = tx('meal', { categoryId: 'food', amount: 40000 })
+    const back = tx('back', { kind: 'income', merchant: '친구', review: true, amount: 20000 })
+    setup([meal, back])
+    s().resolveInbox('back', { type: 'dutch', expenseId: 'meal' }, true)
+    expect(find('back')).toMatchObject({ offsetOf: 'meal', review: false })
+    expect(s().rules).toHaveLength(0)
+  })
+
+  it('기록 안 함은 지우고 db.remove 를 부른다', () => {
+    const out = tx('out', { accountId: 'nh', payMethod: 'transfer', merchant: '홍길동', review: true })
+    setup([out])
+    s().resolveInbox('out', { type: 'skip' }, false)
+    expect(find('out')).toBeUndefined()
+    expect(vi.mocked(db.remove)).toHaveBeenCalledWith('transactions', ['out'])
+    expect(s().rules).toHaveLength(0)
+  })
+
+  it('자동을 켜고 처리하면 규칙 한 줄이 생기고 같은 가게 다른 미분류 지출도 분류된다', () => {
+    const a = tx('a', { merchant: '씨유(CU)' })
+    const b = tx('b', { merchant: '씨유(CU)', date: '2026-12-21' })
+    const other = tx('other', { merchant: '스타벅스' })
+    setup([a, b, other])
+    s().resolveInbox('a', { type: 'expense', categoryId: 'food' }, true)
+    expect(s().rules).toHaveLength(1)
+    expect(find('a')).toMatchObject({ categoryId: 'food', review: false })
+    expect(find('b')).toMatchObject({ categoryId: 'food' })
+    expect(find('other')).toMatchObject({ categoryId: null })
+  })
+
+  it('자동을 끄면 규칙도 안 만들고 다른 기록도 그대로', () => {
+    const a = tx('a', { merchant: '씨유(CU)' })
+    const b = tx('b', { merchant: '씨유(CU)' })
+    setup([a, b])
+    s().resolveInbox('a', { type: 'expense', categoryId: 'food' }, false)
+    expect(s().rules).toHaveLength(0)
+    expect(find('b')).toMatchObject({ categoryId: null })
+  })
+
+  it('나간 돈을 자동을 켠 채로 기록 안 함으로 처리하면 무시 규칙이 생기고 같은 가게 미분류 지출도 지운다', () => {
+    const a = tx('a', { merchant: '씨유(CU)' })
+    const b = tx('b', { merchant: '씨유(CU)' })
+    const other = tx('other', { merchant: '스타벅스' })
+    setup([a, b, other])
+    s().resolveInbox('b', { type: 'skip' }, true)
+    expect(s().rules).toEqual([expect.objectContaining({ keyword: '씨유(CU)', action: 'ignore' })])
+    expect(find('b')).toBeUndefined()
+    expect(find('a')).toBeUndefined()
+    expect(find('other')).toBeDefined()
+  })
+
+  it('기록 안 함을 자동 없이 처리하면 이름이 겹치는 다른 가게 기록(카카오 → 카카오T택시)은 그대로', () => {
+    const a = tx('a', { merchant: '카카오', accountId: 'nh', payMethod: 'transfer', review: true })
+    const b = tx('b', { merchant: '카카오T택시', amount: 15000, date: '2026-12-10' })
+    const c = tx('c', { kind: 'income', merchant: '카카오', review: true })
+    setup([a, b, c])
+    s().resolveInbox('a', { type: 'skip' }, false)
+    expect(s().transactions!.map((t) => t.id).sort()).toEqual(['b', 'c'])
+    expect(s().rules).toHaveLength(0)
+  })
+
+  it('무시 규칙은 확인 전 입금은 지우지 않는다(지출만 본다)', () => {
+    const a = tx('a', { merchant: '카카오', accountId: 'nh', payMethod: 'transfer', review: true })
+    const c = tx('c', { kind: 'income', merchant: '카카오', review: true })
+    setup([a, c])
+    s().resolveInbox('a', { type: 'skip' }, true)
+    expect(find('c')).toBeDefined()
+  })
+
+  // 규칙은 확인함에 보이는 기록에만 적용한다. 취소된 결제와 커플통장 안에서 쓴 돈은 확인함에 없다.
+  const moim: Account = { id: 'moim', householdId: 'h', memberId: 'm', name: '모임통장', role: 'couple', bank: '토스뱅크', matchText: '', balance: null, balanceAt: null, sort: 2, archived: false, createdAt: '' }
+  const withCouple = (transactions: Tx[]) =>
+    useStore.setState({ ...snap('처음'), accounts: [...accounts, moim], categories, transactions, rules: [], user, status: 'ready', notice: null })
+
+  it('기록 안 함 + 자동이어도 취소된 결제와 커플통장 안에서 쓴 같은 가게 기록은 지우지 않는다', () => {
+    const a = tx('a', { merchant: '스타벅스' })
+    const canceled = tx('canceled', { merchant: '스타벅스', canceledAt: '2026-12-20T02:00:00.000Z' })
+    const couple = tx('couple', { merchant: '스타벅스', accountId: 'moim' })
+    const b = tx('b', { merchant: '스타벅스' })
+    withCouple([a, canceled, couple, b])
+    s().resolveInbox('a', { type: 'skip' }, true)
+    expect(find('a')).toBeUndefined()
+    expect(find('b')).toBeUndefined()
+    expect(find('canceled')).toBeDefined()
+    expect(find('couple')).toBeDefined()
+    expect(vi.mocked(db.remove)).not.toHaveBeenCalledWith('transactions', expect.arrayContaining(['canceled']))
+    expect(vi.mocked(db.remove)).not.toHaveBeenCalledWith('transactions', expect.arrayContaining(['couple']))
+  })
+
+  it('지출 + 자동이어도 취소된 결제와 커플통장 안에서 쓴 같은 가게 기록에는 카테고리를 붙이지 않는다', () => {
+    const a = tx('a', { merchant: '스타벅스' })
+    const canceled = tx('canceled', { merchant: '스타벅스', canceledAt: '2026-12-20T02:00:00.000Z' })
+    const couple = tx('couple', { merchant: '스타벅스', accountId: 'moim' })
+    const b = tx('b', { merchant: '스타벅스' })
+    withCouple([a, canceled, couple, b])
+    s().resolveInbox('a', { type: 'expense', categoryId: 'food' }, true)
+    expect(find('a')).toMatchObject({ categoryId: 'food' })
+    expect(find('b')).toMatchObject({ categoryId: 'food' })
+    expect(find('canceled')).toMatchObject({ categoryId: null })
+    expect(find('couple')).toMatchObject({ categoryId: null })
+  })
+
+  it('더치페이로 연결한 지출을 지우면 받은 돈이 확인함으로 돌아온다', () => {
+    const meal = tx('meal', { categoryId: 'food', amount: 40000 })
+    const back = tx('back', { kind: 'income', merchant: '친구', offsetOf: 'meal', amount: 20000 })
+    setup([meal, back])
+    s().deleteTx('meal')
+    expect(find('back')).toMatchObject({ offsetOf: null, review: true })
+    expect(vi.mocked(db.upsert)).toHaveBeenCalledWith('transactions', [expect.objectContaining({ id: 'back', offsetOf: null, review: true })])
+  })
+
+  it('더치페이로 연결한 지출을 확인함에서 기록 안 함이나 내 계좌로 옮긴 돈으로 바꿔도 받은 돈이 확인함으로 돌아온다', () => {
+    const o1 = tx('o1', { accountId: 'nh', payMethod: 'transfer', merchant: '가', review: true })
+    const o2 = tx('o2', { accountId: 'nh', payMethod: 'transfer', merchant: '나', review: true })
+    const b1 = tx('b1', { kind: 'income', offsetOf: 'o1', amount: 5000 })
+    const b2 = tx('b2', { kind: 'income', offsetOf: 'o2', amount: 5000 })
+    setup([o1, o2, b1, b2])
+    s().resolveInbox('o1', { type: 'skip' }, false)
+    s().resolveInbox('o2', { type: 'transfer', toAccountId: 'toss' }, false)
+    expect(find('b1')).toMatchObject({ offsetOf: null, review: true })
+    expect(find('b2')).toMatchObject({ offsetOf: null, review: true })
+  })
+
+  it('더치페이로 연결한 지출의 카테고리만 바꾸면 연결은 그대로', () => {
+    const meal = tx('meal', { categoryId: 'food', amount: 40000 })
+    const back = tx('back', { kind: 'income', merchant: '친구', offsetOf: 'meal', amount: 20000 })
+    setup([meal, back])
+    s().saveTx({ ...input('meal'), amount: 40000, date: '2026-12-20', kind: 'expense', categoryId: 'food', accountId: 'toss' })
+    expect(find('back')).toMatchObject({ offsetOf: 'meal', review: false })
+  })
+
+  it('더치페이로 연결한 입금을 기록 고치기에서 수입 카테고리로 바꾸면 연결이 풀린다', () => {
+    const meal = tx('meal', { categoryId: 'food', amount: 40000 })
+    const back = tx('back', { kind: 'income', merchant: '친구', offsetOf: 'meal', amount: 20000 })
+    setup([meal, back])
+    // TxSheet 가 카테고리를 골라 저장할 때 넘기는 값
+    s().saveTx({ ...input('back'), amount: 20000, date: '2026-12-20', kind: 'income', categoryId: 'salary', accountId: 'toss', review: false, offsetOf: null })
+    expect(find('back')).toMatchObject({ kind: 'income', categoryId: 'salary', offsetOf: null })
+  })
+
+  it('들어온 돈은 자동을 켜고 기록 안 함으로 처리해도 규칙을 만들지 않는다', () => {
+    const back = tx('back', { kind: 'income', merchant: '친구', review: true })
+    setup([back])
+    s().resolveInbox('back', { type: 'skip' }, true)
+    expect(find('back')).toBeUndefined()
+    expect(s().rules).toHaveLength(0)
+  })
+
+  // 농협 → 토스 200,000 한 번 옮긴 돈이 확인 필요 출금(o)과 확인 전 입금(d) 두 건으로 들어온 경우
+  const o = tx('o', { accountId: 'nh', payMethod: 'transfer', merchant: '나', review: true, amount: 200000 })
+  const d = tx('d', { kind: 'income', accountId: 'toss', payMethod: 'transfer', merchant: '나', review: true, amount: 200000 })
+  const moves = () => s().transactions!.filter((t) => t.kind === 'transfer')
+
+  it('출금을 먼저 내 계좌로 옮긴 돈으로 처리하고 같은 이동이라고 고르면 입금 기록은 지워지고 이동은 하나다', () => {
+    setup([o, d])
+    s().resolveInbox('o', { type: 'transfer', toAccountId: 'toss' }, true, true)
+    expect(moves()).toHaveLength(1)
+    expect(find('o')).toMatchObject({ kind: 'transfer', toAccountId: 'toss', review: false })
+    expect(find('d')).toBeUndefined()
+    expect(vi.mocked(db.remove)).toHaveBeenCalledWith('transactions', ['d'])
+  })
+
+  it('입금을 먼저 내 계좌에서 온 돈으로 처리하고 같은 이동이라고 고르면 출금이 이동이 되고 이동은 하나다', () => {
+    setup([o, d])
+    s().resolveInbox('d', { type: 'fromMine', fromAccountId: 'nh' }, true, true)
+    expect(moves()).toHaveLength(1)
+    expect(find('o')).toMatchObject({ kind: 'transfer', accountId: 'nh', toAccountId: 'toss', review: false })
+    expect(find('d')).toBeUndefined()
+  })
+
+  it('출금을 이동으로 처리한 뒤 남은 입금을 내 계좌에서 온 돈으로 고르고 같은 이동이라고 하면 이동이 늘지 않는다', () => {
+    const moved = { ...o, kind: 'transfer' as const, toAccountId: 'toss', review: false }
+    setup([moved, d])
+    s().resolveInbox('d', { type: 'fromMine', fromAccountId: 'nh' }, true, true)
+    expect(moves()).toHaveLength(1)
+    expect(find('d')).toBeUndefined()
+  })
+
+  it('입금을 먼저 내 계좌에서 온 돈으로 처리한 뒤 나중에 온 출금을 옮긴 돈으로 골라도 이동은 하나다', () => {
+    setup([d])
+    s().resolveInbox('d', { type: 'fromMine', fromAccountId: 'nh' }, true)
+    useStore.setState({ transactions: [...s().transactions!, o] })
+    s().resolveInbox('o', { type: 'transfer', toAccountId: 'toss' }, true, true)
+    expect(moves()).toHaveLength(1)
+    expect(find('o')).toBeUndefined()
+    expect(moves()[0]).toMatchObject({ accountId: 'nh', toAccountId: 'toss', amount: 200000 })
+  })
+
+  it('같은 날 같은 금액을 남이 보냈어도 같은 이동이라고 고르지 않으면 그 입금은 지우지 않는다', () => {
+    const out = tx('out', { accountId: 'nh', payMethod: 'transfer', merchant: '나', review: true, amount: 20000 })
+    const friend = tx('friend', { kind: 'income', accountId: 'toss', payMethod: 'transfer', merchant: '친구', review: true, amount: 20000 })
+    setup([out, friend])
+    s().resolveInbox('out', { type: 'transfer', toAccountId: 'toss' }, true)
+    expect(find('out')).toMatchObject({ kind: 'transfer', toAccountId: 'toss', review: false })
+    expect(find('friend')).toMatchObject({ kind: 'income', merchant: '친구', review: true })
+    expect(vi.mocked(db.remove)).not.toHaveBeenCalled()
+  })
+
+  it('입금 쪽도 같은 이동이라고 고르지 않으면 확인 필요 출금을 바꾸지 않고 입금만 이동이 된다', () => {
+    setup([o, d])
+    s().resolveInbox('d', { type: 'fromMine', fromAccountId: 'nh' }, true)
+    expect(find('d')).toMatchObject({ kind: 'transfer', accountId: 'nh', toAccountId: 'toss' })
+    expect(find('o')).toMatchObject({ kind: 'expense', review: true })
+  })
+
+  it('짝이 없으면 내 계좌에서 온 돈은 새 이동이 된다', () => {
+    setup([d])
+    s().resolveInbox('d', { type: 'fromMine', fromAccountId: 'nh' }, true)
+    expect(find('d')).toMatchObject({ kind: 'transfer', accountId: 'nh', toAccountId: 'toss', review: false })
+  })
+
+  it('applyTransfer 는 lib/inbox 것을 그대로 다시 내보낸다', async () => {
+    const store = await import('./store')
+    const inbox = await import('./lib/inbox')
+    expect(store.applyTransfer).toBe(inbox.applyTransfer)
   })
 })

@@ -1,15 +1,17 @@
 // 단축어가 보낸 알림을 받아 inbox 에 저장하고, 계좌와 종류를 가려 거래로 기록한다.
 // 요청: POST, 헤더 Authorization: Bearer <수집 키>, 본문 JSON {"text": "..."} 또는 글 그대로.
+// 바로 분류: 같은 키로 본문 JSON {"classify": {"transactionId": "...", "categoryId": "..."}}. 수집함에는 남기지 않는다.
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { fetchAll } from '../../../src/lib/paging.ts'
 import { kstDate, periodOf } from '../../../src/lib/period.ts'
 import type { Account, Budget, Category, Tx } from '../../../src/lib/types.ts'
-import { resolveAccount } from '../_shared/accounts.ts'
+import { pickAccount } from '../_shared/accounts.ts'
+import { classifyChoices, classifyMessage, pickClassifyCategory } from '../_shared/classify.ts'
 import { balanceOverwriteFilter, MERGE_WINDOW_MS, pickMergeTarget, planDeposit, requestClock, withAlertBalance } from '../_shared/collect.ts'
 import { normalizeMerchant } from '../_shared/merchant.ts'
 import { paymentNotice } from '../_shared/notice.ts'
 import { parseNotification } from '../_shared/parse.ts'
-import { matchRule } from '../_shared/rules.ts'
+import { canReplaceRule, matchRule, ruleForDirection } from '../_shared/rules.ts'
 
 const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
 const DUP_WINDOW_MS = 2 * 60 * 1000
@@ -24,16 +26,26 @@ async function sha256(s: string) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-async function readText(req: Request): Promise<string> {
+/** 바로 분류 요청 본문. 값 모양은 받은 뒤에 확인한다 */
+type ClassifyBody = { transactionId?: unknown; categoryId?: unknown }
+
+/** 본문을 한 번만 읽는다. classify 가 있으면 바로 분류 요청, 아니면 알림 글 */
+async function readBody(req: Request): Promise<{ text: string; classify: ClassifyBody | null }> {
   const raw = await req.text()
   try {
     const body = JSON.parse(raw)
-    if (typeof body?.text === 'string') return body.text
+    if (body && typeof body === 'object' && 'classify' in body) {
+      const c = body.classify
+      return { text: '', classify: c && typeof c === 'object' ? (c as ClassifyBody) : {} }
+    }
+    if (typeof body?.text === 'string') return { text: body.text, classify: null }
   } catch {
     // JSON 이 아니면 글 그대로 쓴다
   }
-  return raw
+  return { text: raw, classify: null }
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const toAccount = (r: Row): Account => ({
   id: r.id as string,
@@ -106,7 +118,18 @@ Deno.serve(async (req) => {
   if (!key) return json(401, { error: 'invalid token' })
   const hid = key.household_id as string
 
-  const text = (await readText(req)).trim()
+  const body = await readBody(req)
+  if (body.classify) {
+    await sb.from('collect_tokens').update({ last_used_at: clock.at }).eq('id', key.id)
+    try {
+      return await classify(body.classify)
+    } catch (e) {
+      console.error(e)
+      return json(500, { error: e instanceof Error ? e.message : String(e), message: '분류하지 못했어요. 앱에서 골라 주세요.' })
+    }
+  }
+
+  const text = body.text.trim()
   if (!text) return json(400, { error: 'empty text' })
 
   await sb.from('collect_tokens').update({ last_used_at: clock.at }).eq('id', key.id)
@@ -143,6 +166,7 @@ Deno.serve(async (req) => {
     for (const r of [accRes, catRes, ruleRes]) if (r.error) throw r.error
     let accounts = (accRes.data ?? []).map(toAccount)
     const categories = (catRes.data ?? []).map(toCategory)
+    const groups = new Map(categories.map((c) => [c.id, c.groupKey]))
     const rules = (ruleRes.data ?? []).map((r) => ({
       keyword: r.keyword as string,
       action: r.action as 'category' | 'transfer' | 'ignore',
@@ -150,7 +174,7 @@ Deno.serve(async (req) => {
       toAccountId: r.to_account_id as string | null,
     }))
 
-    const account = resolveAccount(accounts, parsed.bank, text, parsed.kind === 'card' ? 'living' : parsed.bank === '농협' ? 'salary' : 'living')
+    const { account, guessed: accountGuessed } = pickAccount(accounts, parsed.bank, text, parsed.kind === 'card' ? 'living' : parsed.bank === '농협' ? 'salary' : 'living')
     if (account && parsed.balance !== null) {
       // 저장된 잔액 시각이 이 요청보다 오래됐을 때만 바꾼다. 늦게 끝난 옛 요청이 최신 잔액을 덮지 않게.
       const { error: balErr } = await sb
@@ -187,12 +211,19 @@ Deno.serve(async (req) => {
       }
       const { error: upErr } = await sb.from('transactions').update({ canceled_at: clock.at }).eq('id', hit[0].id)
       if (upErr) throw upErr
+      // 이 결제에 더치페이로 연결한 입금은 연결을 풀고 확인함으로 되돌린다(받은 돈이 어느 합계에도 안 잡히고 사라지지 않게)
+      const { error: dutchErr } = await sb
+        .from('transactions')
+        .update({ offset_of: null, review: true })
+        .eq('household_id', hid)
+        .eq('offset_of', hit[0].id)
+      if (dutchErr) console.error('dutch unlink failed', dutchErr)
       await inbox('canceled', hit[0].id as string)
       return json(200, { status: 'canceled', message: `${won(parsed.amount)}(${merchant}) 결제가 취소돼서 합계에서 뺐어요.` })
     }
 
     // 입금: 같은 금액의 내 계좌 이동 반대편이면 먼저 합친다. 짝이 없을 때만 규칙(무시, 수입)을 본다.
-    // 월급·더치페이 처리는 확인함에서 한다(규칙에 안 걸린 입금은 기록을 만들지 않음).
+    // 규칙에 안 걸린 생활비·월급 계좌 입금은 확인 필요 수입으로 기록하고 확인함에서 처리한다.
     if (parsed.kind === 'bank' && parsed.direction === 'in') {
       let pair: { id: string } | null = null
       if (account) {
@@ -206,24 +237,33 @@ Deno.serve(async (req) => {
           .gte('created_at', new Date(nowMs - MERGE_WINDOW_MS).toISOString())
         if (error) throw error
         if (pairs?.length) {
-          // 이미 다른 입금 알림이 합쳐진 이동은 빼고 고른다(같은 금액 이동이 30분 안에 두 번 일어날 때)
-          const { data: done, error: doneErr } = await sb
+          // 수집할 때 이동 규칙으로 기록한 이동(inbox 'recorded')만 합친다. 앱 확인함에서 이동으로 바꾼 기록은 합친 표시가
+          // 남지 않아서, 자동으로 합치면 남이 보낸 같은 금액 입금까지 사라질 수 있다. 그런 입금은 확인함에서 사람이 합친다.
+          // 이미 다른 입금 알림이 합쳐진 이동(inbox 'merged')도 빼고 고른다(같은 금액 이동이 30분 안에 두 번 일어날 때).
+          const { data: marks, error: markErr } = await sb
             .from('inbox')
-            .select('transaction_id')
+            .select('transaction_id, status')
             .eq('household_id', hid)
-            .eq('status', 'merged')
+            .in('status', ['recorded', 'merged'])
             .in('transaction_id', pairs.map((r) => r.id as string))
-          if (doneErr) throw doneErr
+          if (markErr) throw markErr
+          const idsWith = (status: string) => new Set((marks ?? []).filter((r) => r.status === status).map((r) => r.transaction_id as string))
+          const recorded = idsWith('recorded')
           pair = pickMergeTarget(
-            pairs.map((r) => ({ id: r.id as string, createdAt: r.created_at as string })),
-            new Set((done ?? []).map((r) => r.transaction_id as string)),
+            pairs.filter((r) => recorded.has(r.id as string)).map((r) => ({ id: r.id as string, createdAt: r.created_at as string })),
+            idsWith('merged'),
           )
         }
       }
-      const rule = matchRule(parsed.counterparty, rules)
-      const incomeRule =
-        rule?.action === 'category' && !!rule.categoryId && categories.find((c) => c.id === rule.categoryId)?.groupKey === 'income'
-      const plan = planDeposit({ hasPair: !!pair, rule: rule?.action === 'ignore' ? 'ignore' : incomeRule ? 'income' : null })
+      // 입금에는 수입 카테고리 규칙과 무시 규칙만 쓴다. 저장된 이름(정리한 이름)으로 만든 규칙도 걸리게 정리한 이름부터 맞춘다.
+      const rule = ruleForDirection(matchRule(normalizeMerchant(parsed.counterparty), rules) ?? matchRule(parsed.counterparty, rules), 'in', groups)
+      const plan = planDeposit({
+        hasPair: !!pair,
+        rule: rule?.action === 'ignore' ? 'ignore' : rule ? 'income' : null,
+        role: account?.role ?? null,
+        // 기본 계좌 그대로면 토스 생활비통장과 커플통장이 구분 글 없이 겹쳐서 커플통장 입금도 생활비로 잡힌다. 짐작이면 수집함에만 남긴다.
+        accountGuessed,
+      })
       if (plan === 'merged') {
         await inbox('merged', pair!.id)
         return json(200, { status: 'merged' })
@@ -240,6 +280,15 @@ Deno.serve(async (req) => {
         await inbox('recorded', tx.id)
         return json(200, { status: 'recorded', message: `수입 ${won(parsed.amount)} 기록했어요.` })
       }
+      if (plan === 'review') {
+        // 월급인지 더치페이인지 내 계좌에서 온 돈인지는 확인함에서 고른다. 확인 전에는 어떤 합계에도 넣지 않는다(calc.ts).
+        const tx = await insertTx({
+          kind: 'income', account_id: account?.id ?? null, category_id: null, amount: parsed.amount, date: parsed.date,
+          merchant: normalizeMerchant(parsed.counterparty), pay_method: 'transfer', review: true,
+        })
+        await inbox('review', tx.id)
+        return json(200, { status: 'review' })
+      }
       await inbox('deposit')
       return json(200, { status: 'deposit' })
     }
@@ -247,7 +296,8 @@ Deno.serve(async (req) => {
     // 여기부터 돈이 나간 알림: 카드 결제 또는 계좌 출금
     const counterparty = parsed.kind === 'card' ? parsed.merchant : parsed.counterparty
     const merchant = normalizeMerchant(counterparty)
-    const rule = matchRule(merchant, rules) ?? matchRule(counterparty, rules)
+    // 수입 카테고리 규칙은 출금에 쓰지 않는다(지출에 수입 카테고리가 붙지 않게)
+    const rule = ruleForDirection(matchRule(merchant, rules) ?? matchRule(counterparty, rules), 'out', groups)
     if (rule?.action === 'ignore') {
       await inbox('ignored')
       return json(200, { status: 'ignored' })
@@ -263,7 +313,11 @@ Deno.serve(async (req) => {
       pay_method: parsed.kind === 'card' ? 'card' : 'transfer',
       review: false,
     }
-    const to = rule?.action === 'transfer' ? accounts.find((a) => a.id === rule.toAccountId) : undefined
+    // 이동 규칙은 계좌 출금에만 쓴다. 키워드가 부분 일치라 카드 결제(예: '카카오T택시')에 걸려 지출이 이동으로 빠지지 않게 한다.
+    // 받는 계좌가 보낸 계좌와 같아도 이동으로 바꾸지 않는다.
+    const to = rule?.action === 'transfer' && parsed.kind === 'bank'
+      ? accounts.find((a) => a.id === rule.toAccountId && a.id !== account?.id)
+      : undefined
     if (to) {
       // 커플통장으로 보낸 돈은 넣는 순간 내 지출(커플 카테고리), 그 밖의 내 계좌로 보낸 돈은 이동
       row.to_account_id = to.id
@@ -276,8 +330,43 @@ Deno.serve(async (req) => {
       row.review = true
     }
 
+    // 이동 규칙으로 정한 이동인데 받는 계좌의 입금 알림이 먼저 와서 확인 전 입금으로 기록됐으면 그 입금을 지운다
+    // (입금 쪽에서 이동을 찾아 합치는 것과 같은 짝, 순서만 반대). 확인 필요 출금은 짝을 찾지 않고 확인함에서 고른다.
+    let twinId: string | null = null
+    if (row.kind === 'transfer') {
+      const { data: deps, error } = await sb
+        .from('transactions')
+        .select('id')
+        .eq('household_id', hid)
+        .eq('kind', 'income')
+        .eq('review', true)
+        .is('offset_of', null)
+        .is('canceled_at', null)
+        .eq('account_id', row.to_account_id as string)
+        .eq('amount', parsed.amount)
+        .gte('created_at', new Date(nowMs - MERGE_WINDOW_MS).toISOString())
+        .order('created_at', { ascending: true })
+        .limit(1)
+      if (error) throw error
+      if (deps?.length) twinId = deps[0].id as string
+    }
+
     const tx = await insertTx(row)
     await inbox(row.review ? 'review' : 'recorded', tx.id)
+    if (twinId) {
+      // 지우기 전에 앞선 입금 알림 줄을 이 이동에 합친 것으로 바꾼다. 안 바꾸면 이 이동이 합친 기록 없는 이동으로 남아
+      // 30분 안에 같은 계좌로 같은 금액의 다른 입금이 오면 그 입금을 이 이동의 짝으로 합쳐 버린다.
+      // (거래를 지우면 inbox.transaction_id 는 on delete set null 로 끊기니 지우기 전에 바꾼다)
+      const { error: mergeErr } = await sb
+        .from('inbox')
+        .update({ status: 'merged', transaction_id: tx.id })
+        .eq('household_id', hid)
+        .eq('status', 'review')
+        .eq('transaction_id', twinId)
+      if (mergeErr) console.error(mergeErr)
+      const { error: delErr } = await sb.from('transactions').delete().eq('id', twinId).eq('household_id', hid).eq('review', true)
+      if (delErr) console.error(delErr)
+    }
 
     let message: string
     try {
@@ -287,10 +376,84 @@ Deno.serve(async (req) => {
       console.error(e)
       message = `${won(parsed.amount)} 기록했어요.`
     }
-    return json(200, { status: row.review ? 'review' : 'recorded', kind: tx.kind, amount: tx.amount, merchant, categorized: !!tx.categoryId, message })
+    const res: Row = { status: row.review ? 'review' : 'recorded', kind: tx.kind, amount: tx.amount, merchant, categorized: !!tx.categoryId, message }
+    // 미분류 카드 결제면 단축어가 바로 고를 수 있게 거래 id 와 생활비 카테고리(이름 → id)를 준다. 커플통장 안에서 쓴 돈은 뺀다.
+    if (parsed.kind === 'card' && tx.kind === 'expense' && !tx.categoryId && account?.role !== 'couple') {
+      const choices = classifyChoices(categories)
+      if (Object.keys(choices).length) {
+        res.transactionId = tx.id
+        res.choices = choices
+      }
+    }
+    return json(200, res)
   } catch (e) {
     console.error(e)
     return json(500, { error: e instanceof Error ? e.message : String(e) })
+  }
+
+  /**
+   * 결제 직후 바로 분류. 이 키의 가계부에서 카테고리 없는 지출만 바꾼다(앱에서 먼저 고친 기록은 덮지 않는다).
+   * 다른 가계부의 거래는 찾지 못한 것으로 답한다. 가게 이름이 있으면 그 가게로 규칙을 저장한다.
+   */
+  async function classify(c: ClassifyBody): Promise<Response> {
+    const { transactionId, categoryId } = c
+    if (typeof transactionId !== 'string' || typeof categoryId !== 'string') {
+      return json(400, { error: 'transactionId and categoryId required', message: '분류할 기록과 카테고리를 보내 주세요.' })
+    }
+    if (!UUID.test(transactionId)) return json(404, { error: 'not found', message: '기록을 찾지 못했어요.' })
+
+    // categoryId 자리에 id 대신 메뉴에서 고른 이름이 와도 받는다(pickClassifyCategory)
+    const { data: catRows, error: catErr } = await sb.from('categories').select('*').eq('household_id', hid)
+    if (catErr) throw catErr
+    const cat = pickClassifyCategory((catRows ?? []).map(toCategory), categoryId)
+    if (!cat) return json(400, { error: 'bad category', message: '고를 수 없는 카테고리예요.' })
+
+    const { data: done, error: upErr } = await sb
+      .from('transactions')
+      .update({ category_id: cat.id, review: false })
+      .eq('id', transactionId)
+      .eq('household_id', hid)
+      .eq('kind', 'expense')
+      .is('category_id', null)
+      .is('canceled_at', null)
+      .select('id, merchant')
+    if (upErr) throw upErr
+    if (!done?.length) {
+      const { data: found, error: findErr } = await sb.from('transactions').select('id').eq('id', transactionId).eq('household_id', hid).maybeSingle()
+      if (findErr) throw findErr
+      if (!found) return json(404, { error: 'not found', message: '기록을 찾지 못했어요.' })
+      return json(200, { status: 'already', message: '이미 분류된 기록이에요.' })
+    }
+
+    const merchant = ((done[0].merchant as string | null) ?? '').trim()
+    let ruleSaved = false
+    if (merchant) {
+      // 같은 키워드에 반대쪽 규칙(수입 규칙)이 있으면 덮지 않는다(canReplaceRule). 같은 쪽이면 바꾸고, 없으면 만든다.
+      const groups = new Map((catRows ?? []).map(toCategory).map((x) => [x.id, x.groupKey]))
+      const next = { keyword: merchant, action: 'category' as const, categoryId: cat.id }
+      const { data: had, error: hadErr } = await sb
+        .from('rules')
+        .select('id, action, category_id')
+        .eq('household_id', hid)
+        .eq('keyword', merchant)
+        .maybeSingle()
+      // 규칙을 못 저장해도 분류는 됐으니 문장에서 규칙 이야기만 뺀다
+      if (hadErr) console.error(hadErr)
+      else if (!had) {
+        const { error } = await sb.from('rules').insert({ household_id: hid, keyword: merchant, action: 'category', category_id: cat.id, to_account_id: null })
+        if (error) console.error(error)
+        else ruleSaved = true
+      } else if (canReplaceRule({ keyword: merchant, action: had.action, categoryId: had.category_id }, next, groups)) {
+        const { error } = await sb
+          .from('rules')
+          .update({ action: 'category', category_id: cat.id, to_account_id: null })
+          .eq('id', had.id)
+          .eq('household_id', hid)
+        if (error) console.error(error)
+        else ruleSaved = true
+      }
+    }
+    return json(200, { status: 'classified', message: classifyMessage(cat.name, merchant, ruleSaved) })
   }
 
   // created_at 은 이 요청 시각으로 넣는다(입금 알림을 합칠 이동을 30분 안에서 찾을 때 쓴다)

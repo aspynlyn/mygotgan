@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import { PeriodNav } from '../components/PeriodNav'
+import { InboxSheet } from '../components/InboxSheet'
 import { Fab, TxSheet, type TxDraft } from '../components/TxSheet'
 import { Card, Empty, Page, Segmented, cx } from '../components/ui'
-import { countedUntil, dailyAllowance, groupOf, inPeriod, isMySpend, netAmounts, roleOf, spentByDate } from '../lib/calc'
+import { countedUntil, dailyAllowance, groupOf, inInbox, inPeriod, isMySpend, netAmounts, roleOf, spentByDate } from '../lib/calc'
 import { shortWon, won } from '../lib/format'
 import { dateLabel, daysIn, periodByKey, periodOf, today, weekday } from '../lib/period'
 import { GROUP_LABEL, PAY_LABEL } from '../lib/types'
@@ -20,7 +21,7 @@ export function Records() {
   const [day, setDay] = useState<string | null>(null)
   const [who, setWho] = useState<string | null>(null)
   const [draft, setDraft] = useState<TxDraft | null>(null)
-  const [onlyUncat, setOnlyUncat] = useState(false)
+  const [inboxOpen, setInboxOpen] = useState(false)
 
   const period = periodByKey(key, household.startDay)
   const a = dailyAllowance(transactions, ctx, budgets, period, t)
@@ -36,11 +37,10 @@ export function Records() {
   const totalSpent = periodTx.filter((x) => x.date <= asOf && isMySpend(x, roles)).reduce((s, x) => s + net(x), 0)
   const byDate = spentByDate(memberTx, ctx, period, t)
 
-  const isUncat = (x: (typeof periodTx)[number]) => x.kind !== 'transfer' && !x.categoryId
-  const uncatCount = periodTx.filter(isUncat).length
+  // 확인함은 기간과 상관없이 전체 기록에서 센다
+  const inboxCount = transactions.filter((x) => inInbox(x, roles)).length
   const shown = periodTx
     .filter((x) => view === 'list' || !day || x.date === day)
-    .filter((x) => !onlyUncat || isUncat(x))
     .sort((x, y) => (x.date === y.date ? y.createdAt.localeCompare(x.createdAt) : y.date.localeCompare(x.date)))
   const dates = [...new Set(shown.map((x) => x.date))]
 
@@ -102,17 +102,13 @@ export function Records() {
         ]}
       />
 
-      {(uncatCount > 0 || onlyUncat) && (
+      {inboxCount > 0 && (
         <button
-          onClick={() => setOnlyUncat(!onlyUncat)}
-          aria-pressed={onlyUncat}
-          className={cx(
-            'flex h-12 items-center justify-between rounded-field px-4 text-[15px] font-semibold',
-            onlyUncat ? 'bg-ink text-white' : 'bg-card text-ink',
-          )}
+          onClick={() => setInboxOpen(true)}
+          className="flex h-12 items-center justify-between rounded-field bg-card px-4 text-[15px] font-semibold text-ink"
         >
-          <span>{onlyUncat ? '미분류만 보는 중' : `미분류 ${uncatCount}건`}</span>
-          <span className={cx('text-[13px]', onlyUncat ? 'text-white/70' : 'text-sub')}>{onlyUncat ? '모두 보기' : '눌러서 분류하기'}</span>
+          <span>확인할 기록 {inboxCount}건</span>
+          <span className="text-[13px] text-sub">하나씩 처리하기</span>
         </button>
       )}
 
@@ -195,11 +191,17 @@ export function Records() {
                   const income = x.kind === 'income'
                   const transfer = x.kind === 'transfer'
                   const canceled = !!x.canceledAt
+                  // 확인 전 입금은 아직 수입이 아니라 회색으로, '+' 없이 보인다
+                  const pendingIncome = income && x.review
                   const title = transfer
                     ? '내 계좌 이동'
                     : x.categoryId
                       ? (catName.get(x.categoryId) ?? '지운 카테고리')
-                      : '미분류'
+                      : income && x.offsetOf
+                        ? '더치페이로 받은 돈'
+                        : income
+                          ? '들어온 돈'
+                          : '미분류'
                   const sub = [
                     transfer ? `${accName.get(x.accountId ?? '') ?? '?'} → ${accName.get(x.toAccountId ?? '') ?? '?'}` : null,
                     group && group !== 'living' ? GROUP_LABEL[group] : null,
@@ -221,8 +223,15 @@ export function Records() {
                           </span>
                           <span className="block truncate text-[13px] text-sub">{sub.join(' · ')}</span>
                         </span>
-                        <span className={cx('num shrink-0 text-[16px] font-bold', income && 'text-brand', (transfer || canceled) && 'text-sub', canceled && 'line-through')}>
-                          {income ? '+' : ''}
+                        <span
+                          className={cx(
+                            'num shrink-0 text-[16px] font-bold',
+                            income && !pendingIncome && 'text-brand',
+                            (transfer || canceled || pendingIncome) && 'text-sub',
+                            canceled && 'line-through',
+                          )}
+                        >
+                          {income && !pendingIncome ? '+' : ''}
                           {won(x.amount)}
                         </span>
                       </button>
@@ -237,6 +246,7 @@ export function Records() {
 
       <Fab onClick={() => setDraft({ date: view === 'calendar' && day ? day : key === currentKey ? t : period.start })} />
       <TxSheet draft={draft} onClose={() => setDraft(null)} />
+      <InboxSheet open={inboxOpen} onClose={() => setInboxOpen(false)} />
     </Page>
   )
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveAccount } from './accounts'
+import { pickAccount, resolveAccount } from './accounts'
 
 const a = (id: string, role: string, bank: string, matchText = '') => ({ id, role, bank, matchText, archived: false })
 const accounts = [a('nh', 'salary', '농협'), a('toss', 'living', '토스뱅크'), a('moim', 'couple', '토스뱅크', '모임통장'), a('park', 'emergency', '')]
@@ -22,5 +22,26 @@ describe('resolveAccount', () => {
   })
   it('숨긴 계좌는 고르지 않는다', () => {
     expect(resolveAccount([{ ...a('nh', 'salary', '농협'), archived: true }], '농협', 'x', 'salary')).toBeNull()
+  })
+})
+
+describe('pickAccount: 역할로 짐작했는지', () => {
+  // 기본 계좌 만들기 그대로: 토스 생활비통장과 커플통장이 둘 다 구분 글이 없다
+  const preset = [a('nh', 'salary', '농협'), a('toss', 'living', '토스뱅크'), a('couple', 'couple', '토스뱅크'), a('park', 'emergency', '')]
+  const tossIn = '30,000원 입금 홍길동 → 우리 모임통장'
+
+  it('구분 글 없는 같은 은행 계좌가 여럿이면 생활비로 고르되 짐작이라고 알려 준다', () => {
+    expect(pickAccount(preset, '토스뱅크', tossIn, 'living')).toMatchObject({ account: { id: 'toss' }, guessed: true })
+  })
+  it('커플통장에 구분 글을 넣으면 그 계좌로 확실히 찾는다', () => {
+    const set = preset.map((x) => (x.id === 'couple' ? { ...x, matchText: '모임통장' } : x))
+    expect(pickAccount(set, '토스뱅크', tossIn, 'living')).toMatchObject({ account: { id: 'couple' }, guessed: false })
+  })
+  it('구분 글 없는 같은 은행 계좌가 하나면 짐작이 아니다', () => {
+    expect(pickAccount(accounts, '토스뱅크', '1원 입금 홍길동 → 내 토스뱅크 통장', 'living')).toMatchObject({ account: { id: 'toss' }, guessed: false })
+    expect(pickAccount(preset, '농협', '농협 입금5,000원', 'salary')).toMatchObject({ account: { id: 'nh' }, guessed: false })
+  })
+  it('은행이 맞는 계좌가 없어 역할로 고르면 짐작이다', () => {
+    expect(pickAccount([a('t', 'living', '')], '토스뱅크', 'x', 'living')).toMatchObject({ account: { id: 't' }, guessed: true })
   })
 })
