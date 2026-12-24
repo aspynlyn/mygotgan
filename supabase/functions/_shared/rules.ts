@@ -2,7 +2,6 @@
 
 export interface RuleLike {
   keyword: string
-  categoryId: string
 }
 
 /** 띄어쓰기와 대소문자 차이는 무시한다. */
