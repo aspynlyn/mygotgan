@@ -31,7 +31,8 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
     const t = draft.tx
     setAmount(t?.amount ?? 0)
     setDate(t?.date ?? draft.date ?? today())
-    setGroupKey(categories.find((c) => c.id === t?.categoryId)?.groupKey ?? 'living')
+    // 카테고리 없는 입금(확인 전 입금, 더치페이)은 수입 구분으로 연다. 지출로 바뀌지 않게
+    setGroupKey(categories.find((c) => c.id === t?.categoryId)?.groupKey ?? (t?.kind === 'income' ? 'income' : 'living'))
     setAccountId(t ? t.accountId : (activeAccounts.find((a) => a.role === 'living')?.id ?? null))
     setCategoryId(t?.categoryId ?? null)
     setMemberId(t?.memberId ?? me.id)
@@ -64,6 +65,8 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
       accountId,
       review: false,
       categoryId: isTransfer ? null : categoryId,
+      // 카테고리를 골라 저장하면 더치페이 연결을 푼다(수입으로도 세고 지출에서도 빼는 일이 없게).
+      offsetOf: null,
       // 혼자 쓸 때는 화면에 묻지 않고 본인으로 채운다.
       memberId: multi ? memberId : (editing?.memberId ?? me.id),
       payMethod,
@@ -71,7 +74,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
       memo: memo.trim(),
       excluded: isSpend && excluded,
     })
-    if (canLearn && learn && categoryId) saveRule(editing!.merchant, { action: 'category', categoryId })
+    if (canLearn && learn && categoryId) saveRule(editing!.merchant, { action: 'category', categoryId }, true)
     onClose()
   }
 

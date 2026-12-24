@@ -1,19 +1,21 @@
 import { create } from 'zustand'
 import { db } from './data'
 import { DEFAULT_APP_NAME, DEFAULT_START_DAY, newAccount, PRESET_ACCOUNTS, seedCategories } from './lib/defaults'
-import { matchRule } from '../supabase/functions/_shared/rules'
+import { canReplaceRule, matchRule } from '../supabase/functions/_shared/rules'
+import { applyTransfer, moveTwin, orphanedDutch, resolveInbox as resolveInboxTx, type InboxChoice, type RuleTarget } from './lib/inbox'
 import { uid } from './lib/format'
+import { inInbox, roleOf } from './lib/calc'
 import { shiftKey } from './lib/period'
 import type { Account, AccountRole, AuthUser, Budget, Category, GroupKey, Household, Member, Rule, Snapshot, TableName, Tables, Tx } from './lib/types'
+
+export { applyTransfer }
+export type { RuleTarget }
 
 type Status = 'loading' | 'signedOut' | 'ready'
 
 /** 손으로 적거나 고칠 때 화면이 넘기는 값 */
 export type TxInput = Pick<Tx, 'amount' | 'date' | 'categoryId' | 'memberId' | 'payMethod' | 'payMemberId' | 'memo' | 'excluded'> &
-  Partial<Pick<Tx, 'kind' | 'accountId' | 'toAccountId' | 'review' | 'canceledAt'>> & { id?: string }
-
-/** 규칙이 하는 일 */
-export type RuleTarget = { action: 'category'; categoryId: string } | { action: 'transfer'; toAccountId: string } | { action: 'ignore' }
+  Partial<Pick<Tx, 'kind' | 'accountId' | 'toAccountId' | 'review' | 'canceledAt' | 'offsetOf'>> & { id?: string }
 
 interface State extends Partial<Snapshot> {
   status: Status
@@ -44,8 +46,14 @@ interface State extends Partial<Snapshot> {
   addCategory(groupKey: GroupKey, name: string): void
   updateCategory(id: string, patch: Partial<Pick<Category, 'name' | 'archived'>>): void
   removeCategory(id: string): void
-  /** 규칙을 만들거나(같은 키워드면 하는 일만 바꿈) 아직 분류 안 된 기록 중 맞는 것에 바로 적용한다. 적용한 기록 수를 돌려준다. */
-  saveRule(keyword: string, target: RuleTarget): number
+  /**
+   * 규칙을 만들거나(같은 키워드면 하는 일만 바꿈) 아직 분류 안 된 기록 중 맞는 것에 바로 적용한다. 적용한 기록 수를 돌려준다.
+   * auto: 확인함·기록 고치기에서 자동으로 배우는 규칙. 같은 키워드에 반대쪽(수입 규칙과 그 밖의 규칙) 규칙이 있으면 덮지 않고 0을 돌려준다.
+   */
+  saveRule(keyword: string, target: RuleTarget, auto?: boolean): number
+  /** 확인함 기록 하나를 고른 처리로 고치거나 지운다. learn 이면 받는 곳 이름으로 규칙도 저장한다(같은 받는 곳 다른 기록도 같이 처리됨). */
+  /** merge: 같은 이동으로 보이는 반대쪽 기록(moveTwin)을 사람이 같은 이동이라고 골랐을 때만 true */
+  resolveInbox(id: string, choice: InboxChoice, learn: boolean, merge?: boolean): void
   removeRule(id: string): void
   addAccount(a: { name: string; role: AccountRole; bank: string; matchText?: string }): void
   addPresetAccounts(): void
@@ -78,12 +86,20 @@ export const useStore = create<State>((set, get) => {
     for (const r of rows) byId.set(r.id, r)
     set({ [table]: [...byId.values()] } as Partial<State>)
     bg(db.upsert(table, rows))
+    if (table === 'transactions') unlinkDutch(cur as Tx[], rows as Tx[], [])
   }
   const del = (table: TableName, ids: string[]) => {
     if (!ids.length) return
     const gone = new Set(ids)
-    set({ [table]: (get()[table] as { id: string }[]).filter((r) => !gone.has(r.id)) } as Partial<State>)
+    const cur = get()[table] as { id: string }[]
+    set({ [table]: cur.filter((r) => !gone.has(r.id)) } as Partial<State>)
     bg(db.remove(table, ids))
+    if (table === 'transactions') unlinkDutch(cur as Tx[], [], ids)
+  }
+  /** 연결한 지출이 사라진 더치페이 입금은 확인함으로 되돌린다(어느 합계에도 안 잡히고 사라지지 않게) */
+  function unlinkDutch(before: Tx[], changed: Tx[], removed: string[]) {
+    const back = orphanedDutch(before, changed, removed)
+    if (back.length) put('transactions', back)
   }
 
   async function open(user: AuthUser) {
@@ -289,7 +305,7 @@ export const useStore = create<State>((set, get) => {
       else del('categories', [id])
     },
 
-    saveRule(keyword, target) {
+    saveRule(keyword, target, auto = false) {
       const s = get()
       const k = keyword.trim()
       if (!k) return 0
@@ -303,10 +319,19 @@ export const useStore = create<State>((set, get) => {
         toAccountId: target.action === 'transfer' ? target.toAccountId : null,
         createdAt: cur?.createdAt ?? new Date().toISOString(),
       }
+      if (auto && !canReplaceRule(cur, rule, new Map(s.categories!.map((c) => [c.id, c.groupKey])))) return 0
       put('rules', [rule])
       const rules = [...s.rules!.filter((r) => r.id !== rule.id), rule]
-      // 아직 분류 안 된 지출(카테고리 없음)에만 적용한다. 손으로 고친 기록은 건드리지 않는다.
-      const pending = s.transactions!.filter((t) => t.kind === 'expense' && !t.categoryId && matchRule(t.merchant || t.memo, rules)?.id === rule.id)
+      // 아직 분류 안 된 기록에만 적용한다. 손으로 고친 기록은 건드리지 않는다.
+      // 수입 카테고리 규칙은 확인 전 입금(더치페이 연결 없음)에만, 그 밖의 규칙은 확인함에 보이는 지출에만 붙인다.
+      // 취소된 결제와 커플통장 안에서 쓴 돈(별도 장부라 카테고리가 원래 없음)은 확인함에 없으니 건드리지 않는다.
+      const incomeRule = target.action === 'category' && s.categories!.find((c) => c.id === target.categoryId)?.groupKey === 'income'
+      const roles = roleOf(s.accounts!)
+      // 이동 규칙은 계좌 출금에만 붙인다(카드 결제는 확인함에서도 지출·기록 안 함만 고른다). 같은 계좌로 옮기는 이동도 만들지 않는다.
+      const movable = (t: Tx) => target.action !== 'transfer' || (t.payMethod !== 'card' && t.accountId !== target.toAccountId)
+      const waiting = (t: Tx) =>
+        incomeRule ? t.kind === 'income' && t.review && !t.categoryId && !t.offsetOf : t.kind === 'expense' && inInbox(t, roles) && movable(t)
+      const pending = s.transactions!.filter((t) => waiting(t) && matchRule(t.merchant || t.memo, rules)?.id === rule.id)
       const fixed = pending.flatMap((t): Tx[] => {
         if (target.action === 'category') return [{ ...t, categoryId: target.categoryId, review: false }]
         if (target.action === 'transfer') return [applyTransfer(t, target.toAccountId, s.accounts!, s.categories!)]
@@ -317,6 +342,21 @@ export const useStore = create<State>((set, get) => {
       return pending.length
     },
     removeRule: (id) => del('rules', [id]),
+    resolveInbox(id, choice, learn, merge = false) {
+      const s = get()
+      const t = s.transactions!.find((x) => x.id === id)
+      if (!t) return
+      const ctx = { categories: s.categories!, accounts: s.accounts! }
+      const r = resolveInboxTx(t, choice, ctx, learn)
+      // 사람이 같은 이동이라고 고른 경우에만 반대쪽 기록과 합쳐 이동을 하나만 남긴다
+      const twin = merge ? moveTwin(s.transactions!, t, choice, ctx) : null
+      const puts = twin ? twin.put : r.tx ? [r.tx] : []
+      const removes = twin ? twin.remove : r.tx ? [] : [t.id]
+      if (puts.length) put('transactions', puts)
+      if (removes.length) del('transactions', removes)
+      // 이 기록을 먼저 처리한 뒤라 규칙 적용 대상에서 빠진다
+      if (r.rule) get().saveRule(r.rule.keyword, r.rule.target, true)
+    },
 
     addAccount(a) {
       const s = get()
@@ -347,19 +387,6 @@ export const useStore = create<State>((set, get) => {
 function myMemberId(s: State): string {
   const people = s.members!.filter((m) => m.kind === 'person')
   return (people.find((m) => m.userId === s.user?.id) ?? people[0]).id
-}
-
-/**
- * 지출로 들어온 기록을 "내 계좌로 이동"으로 바꾼다.
- * 커플통장으로 보낸 돈은 넣는 순간 내 지출이라 커플 카테고리 지출로 남기고 받는 곳만 적는다.
- */
-export function applyTransfer(t: Tx, toAccountId: string, accounts: Account[], categories: Category[]): Tx {
-  const to = accounts.find((a) => a.id === toAccountId)
-  if (to?.role === 'couple') {
-    const couple = categories.find((c) => c.groupKey === 'couple' && !c.archived)
-    return { ...t, kind: 'expense', toAccountId, categoryId: couple?.id ?? t.categoryId, review: false }
-  }
-  return { ...t, kind: 'transfer', toAccountId, categoryId: null, review: false }
 }
 
 /** 준비가 끝난 뒤(status === 'ready')의 화면에서 쓰는 선택자 모음 */
