@@ -2,14 +2,18 @@ import { useMemo, useState } from 'react'
 import { PeriodNav } from '../components/PeriodNav'
 import { Fab, TxSheet, type TxDraft } from '../components/TxSheet'
 import { Card, Empty, Page, Segmented, cx } from '../components/ui'
-import { dailyAllowance, groupOf, inPeriod, isSpending, spentByDate } from '../lib/calc'
+import { dailyAllowance, groupOf, inPeriod, isMySpend, netAmounts, roleOf, spentByDate } from '../lib/calc'
 import { shortWon, won } from '../lib/format'
 import { dateLabel, daysIn, periodByKey, periodOf, today, weekday } from '../lib/period'
 import { GROUP_LABEL, PAY_LABEL } from '../lib/types'
 import { useData } from '../store'
 
 export function Records() {
-  const { household, categories, budgets, transactions, multi, members, columns } = useData()
+  const { household, categories, budgets, transactions, multi, members, columns, accounts } = useData()
+  const ctx = { categories, accounts }
+  const roles = roleOf(accounts)
+  const net = netAmounts(transactions)
+  const accName = new Map(accounts.map((a) => [a.id, a.name]))
   const t = today()
   const currentKey = periodOf(t, household.startDay).key
   const [key, setKey] = useState(currentKey)
@@ -20,19 +24,20 @@ export function Records() {
   const [onlyUncat, setOnlyUncat] = useState(false)
 
   const period = periodByKey(key, household.startDay)
-  const a = dailyAllowance(transactions, categories, budgets, period, t)
+  const a = dailyAllowance(transactions, ctx, budgets, period, t)
   const g = useMemo(() => groupOf(categories), [categories])
   const catName = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories])
   const memberName = useMemo(() => new Map(members.map((m) => [m.id, m.name])), [members])
 
   const periodTx = transactions.filter((x) => inPeriod(x, period) && (!multi || !who || x.memberId === who))
-  const totalSpent = periodTx.filter((x) => isSpending(x, g)).reduce((s, x) => s + x.amount, 0)
-  const byDate = spentByDate(periodTx, categories, period)
+  const totalSpent = periodTx.filter((x) => isMySpend(x, roles)).reduce((s, x) => s + net(x), 0)
+  const byDate = spentByDate(periodTx, ctx, period)
 
-  const uncatCount = periodTx.filter((x) => !x.categoryId).length
+  const isUncat = (x: (typeof periodTx)[number]) => x.kind !== 'transfer' && !x.categoryId
+  const uncatCount = periodTx.filter(isUncat).length
   const shown = periodTx
     .filter((x) => view === 'list' || !day || x.date === day)
-    .filter((x) => !onlyUncat || !x.categoryId)
+    .filter((x) => !onlyUncat || isUncat(x))
     .sort((x, y) => (x.date === y.date ? y.createdAt.localeCompare(x.createdAt) : y.date.localeCompare(x.date)))
   const dates = [...new Set(shown.map((x) => x.date))]
 
@@ -173,7 +178,7 @@ export function Records() {
       ) : (
         dates.map((d) => {
           const list = shown.filter((x) => x.date === d)
-          const sum = list.filter((x) => isSpending(x, g)).reduce((s, x) => s + x.amount, 0)
+          const sum = list.filter((x) => isMySpend(x, roles)).reduce((s, x) => s + net(x), 0)
           return (
             <Card key={d} className="py-4">
               <div className="flex items-baseline justify-between">
@@ -183,24 +188,36 @@ export function Records() {
               <ul className="mt-1 divide-y divide-line">
                 {list.map((x) => {
                   const group = x.categoryId ? g.get(x.categoryId) : undefined
-                  const income = group === 'income'
+                  const income = x.kind === 'income'
+                  const transfer = x.kind === 'transfer'
+                  const canceled = !!x.canceledAt
+                  const title = transfer
+                    ? '내 계좌 이동'
+                    : x.categoryId
+                      ? (catName.get(x.categoryId) ?? '지운 카테고리')
+                      : '미분류'
                   const sub = [
-                    group && group !== 'variable' ? GROUP_LABEL[group] : null,
+                    transfer ? `${accName.get(x.accountId ?? '') ?? '?'} → ${accName.get(x.toAccountId ?? '') ?? '?'}` : null,
+                    group && group !== 'living' ? GROUP_LABEL[group] : null,
+                    x.merchant || null,
+                    x.memo ? `“${x.memo}”` : null,
                     multi ? memberName.get(x.memberId) : null,
-                    multi && x.payMethod === 'card' && x.payMemberId ? `${memberName.get(x.payMemberId)} 카드` : PAY_LABEL[x.payMethod],
-                    x.memo,
+                    multi && x.payMethod === 'card' && x.payMemberId ? `${memberName.get(x.payMemberId)} 카드` : null,
+                    !transfer && x.accountId ? accName.get(x.accountId) : !transfer ? PAY_LABEL[x.payMethod] : null,
                   ].filter(Boolean)
                   return (
                     <li key={x.id}>
                       <button onClick={() => setDraft({ tx: x })} className="flex w-full items-center justify-between gap-3 py-3 text-left">
                         <span className="min-w-0">
                           <span className="flex items-center gap-1.5 text-[16px] font-semibold">
-                            {x.categoryId ? (catName.get(x.categoryId) ?? '지운 카테고리') : '미분류'}
+                            <span className={cx(canceled && 'text-sub line-through')}>{title}</span>
+                            {canceled && <span className="rounded-md bg-danger-soft px-1.5 py-0.5 text-[11px] font-semibold text-danger">취소</span>}
+                            {x.review && <span className="rounded-md bg-brand-soft px-1.5 py-0.5 text-[11px] font-semibold text-brand">확인 필요</span>}
                             {x.excluded && <span className="rounded-md bg-fill px-1.5 py-0.5 text-[11px] font-semibold text-sub">예산 제외</span>}
                           </span>
                           <span className="block truncate text-[13px] text-sub">{sub.join(' · ')}</span>
                         </span>
-                        <span className={cx('num shrink-0 text-[16px] font-bold', income && 'text-brand')}>
+                        <span className={cx('num shrink-0 text-[16px] font-bold', income && 'text-brand', (transfer || canceled) && 'text-sub', canceled && 'line-through')}>
                           {income ? '+' : ''}
                           {won(x.amount)}
                         </span>
