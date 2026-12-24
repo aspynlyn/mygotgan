@@ -7,6 +7,7 @@ import { Home } from './pages/Home'
 import { Login } from './pages/Login'
 import { Records } from './pages/Records'
 import { Settings } from './pages/Settings'
+import { today } from './lib/period'
 import { useStore } from './store'
 
 export function App() {
@@ -15,10 +16,32 @@ export function App() {
   const notice = useStore((s) => s.notice)
   const clearNotice = useStore((s) => s.clearNotice)
   const init = useStore((s) => s.init)
+  const refresh = useStore((s) => s.refresh)
 
   useEffect(() => {
     void init()
   }, [init])
+  // 홈 화면 앱은 며칠씩 켜진 채로 남는다. 다시 보이거나 켜 둔 채 날짜가 바뀌면 서버 기록(알림으로 들어온 결제, 잔액)을 다시 받는다.
+  // 다시 받은 데이터로 화면이 다시 그려지면서 오늘 날짜도 새로 계산된다.
+  // 다시 받기에 성공했을 때만 그 날짜를 기억한다. 실패하면 1분 뒤 타이머가 다시 시도한다.
+  useEffect(() => {
+    let day = today()
+    const reload = async () => {
+      const d = today()
+      if (await refresh()) day = d
+    }
+    const onShow = () => {
+      if (document.visibilityState === 'visible') void reload()
+    }
+    const tick = setInterval(() => {
+      if (document.visibilityState === 'visible' && today() !== day) void reload()
+    }, 60000)
+    document.addEventListener('visibilitychange', onShow)
+    return () => {
+      clearInterval(tick)
+      document.removeEventListener('visibilitychange', onShow)
+    }
+  }, [refresh])
   useEffect(() => {
     if (appName) document.title = appName
   }, [appName])

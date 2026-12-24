@@ -22,6 +22,11 @@ interface State extends Partial<Snapshot> {
   notice: string | null
 
   init(): Promise<void>
+  /**
+   * 로그인 상태면 데이터를 다시 받아 바꾼다. 받는 동안 화면은 그대로 둔다(status 를 바꾸지 않음).
+   * 받은 데이터를 화면에 넣었으면 true, 실패했거나 버렸으면 false(부른 쪽이 나중에 다시 시도한다).
+   */
+  refresh(): Promise<boolean>
   signIn(a: Parameters<typeof db.signIn>[0]): Promise<string | null>
   signOut(): Promise<void>
   resetLocal(): Promise<void>
@@ -49,12 +54,24 @@ interface State extends Partial<Snapshot> {
 }
 
 export const useStore = create<State>((set, get) => {
+  /** 화면에서 바꾼 횟수. refresh 가 받는 사이에 바뀌었는지 본다. */
+  let writes = 0
+  /** refresh 를 부른 횟수. 겹쳐 부르면 마지막 것만 반영한다. */
+  let refreshes = 0
+  /** 아직 끝나지 않은 저장 */
+  const inflight = new Set<Promise<unknown>>()
   /** 화면은 먼저 바꾸고 저장은 뒤에서 한다. 실패하면 알림만 띄운다. */
-  const bg = (p: Promise<unknown>) =>
-    p.catch((e) => {
-      console.error(e)
-      set({ notice: '저장하지 못했어요. 잠시 후 다시 해 주세요.' })
-    })
+  const bg = (p: Promise<unknown>) => {
+    writes++
+    const q: Promise<unknown> = p
+      .catch((e) => {
+        console.error(e)
+        set({ notice: '저장하지 못했어요. 잠시 후 다시 해 주세요.' })
+      })
+      .finally(() => inflight.delete(q))
+    inflight.add(q)
+    return q
+  }
   const put = <T extends TableName>(table: T, rows: Tables[T][]) => {
     const cur = (get()[table] ?? []) as Tables[T][]
     const byId = new Map(cur.map((r) => [r.id, r]))
@@ -99,6 +116,33 @@ export const useStore = create<State>((set, get) => {
         console.error(e)
         set({ status: 'signedOut', notice: '불러오지 못했어요. 다시 로그인해 주세요.' })
       }
+    },
+    async refresh() {
+      const { status, user } = get()
+      if (status !== 'ready' || !user) return false
+      // 겹쳐 부르면 마지막에 부른 것만 반영한다(늦게 끝난 오래된 응답이 새 응답을 덮지 않게)
+      const my = ++refreshes
+      try {
+        // 저장 중인 것이 다 끝난 뒤에 받는다. 받는 사이에 화면에서 바꾼 것이 있으면 받은 값이 오래된 것이라 버리고 다시 받는다.
+        // 몇 번 해도 안 되면 지금 데이터를 그대로 둔다.
+        for (let i = 0; i < 3; i++) {
+          // 기다리는 사이에 새 저장이 시작될 수 있으니 빌 때까지 기다린다
+          while (inflight.size) await Promise.all([...inflight])
+          if (my !== refreshes) return false
+          const v = writes
+          const snap = await db.load(user)
+          // 받는 사이 로그아웃했거나 다른 사람으로 바뀌었거나 더 늦게 부른 refresh 가 있으면 버린다
+          if (!snap || my !== refreshes || get().status !== 'ready' || get().user?.id !== user.id) return false
+          if (writes === v && inflight.size === 0) {
+            set({ ...snap })
+            return true
+          }
+        }
+      } catch (e) {
+        // 다시 불러오기에 실패해도 지금 데이터로 계속 쓴다
+        console.error(e)
+      }
+      return false
     },
     async signIn(a) {
       const r = await db.signIn(a)

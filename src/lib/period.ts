@@ -1,10 +1,11 @@
-// 날짜는 전부 'YYYY-MM-DD' 문자열(기기 현지 날짜)로 다룬다. 계산만 UTC Date 로 한다.
+// 날짜는 전부 'YYYY-MM-DD' 문자열(한국 날짜)로 다룬다. 계산만 UTC Date 로 한다.
 
 const pad = (n: number) => String(n).padStart(2, '0')
 export const ymd = (y: number, m: number, d: number) => `${y}-${pad(m)}-${pad(d)}`
 
+/** 오늘 한국 날짜. 기기 시간대와 상관없이 서버(collect)와 같은 기준이다. */
 export function today(now = new Date()): string {
-  return ymd(now.getFullYear(), now.getMonth() + 1, now.getDate())
+  return kstDate(now.toISOString())
 }
 
 const toUTC = (s: string) => {
@@ -20,6 +21,15 @@ const DAY = 86400000
 export const addDays = (s: string, n: number) => fromUTC(toUTC(s) + n * DAY)
 export const diffDays = (a: string, b: string) => Math.round((toUTC(b) - toUTC(a)) / DAY)
 export const weekday = (s: string) => new Date(toUTC(s)).getUTCDay()
+
+/** 시각(ISO)을 한국 날짜 'YYYY-MM-DD'로 바꾼다. 서버도 한국 날짜로 기록한다. */
+export const kstDate = (iso: string) => new Date(Date.parse(iso) + 9 * 3600000).toISOString().slice(0, 10)
+
+/** 날짜 범위(양 끝 포함) */
+export interface Range {
+  start: string
+  end: string
+}
 
 export interface Period {
   /** 'YYYY-MM' */
