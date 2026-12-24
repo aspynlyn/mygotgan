@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { PeriodNav } from '../components/PeriodNav'
 import { Fab, TxSheet, type TxDraft } from '../components/TxSheet'
 import { Card, Empty, Page, Segmented, cx } from '../components/ui'
-import { dailyAllowance, groupOf, inPeriod, isMySpend, netAmounts, roleOf, spentByDate } from '../lib/calc'
+import { countedUntil, dailyAllowance, groupOf, inPeriod, isMySpend, netAmounts, roleOf, spentByDate } from '../lib/calc'
 import { shortWon, won } from '../lib/format'
 import { dateLabel, daysIn, periodByKey, periodOf, today, weekday } from '../lib/period'
 import { GROUP_LABEL, PAY_LABEL } from '../lib/types'
@@ -12,7 +12,6 @@ export function Records() {
   const { household, categories, budgets, transactions, multi, members, columns, accounts } = useData()
   const ctx = { categories, accounts }
   const roles = roleOf(accounts)
-  const net = netAmounts(transactions)
   const accName = new Map(accounts.map((a) => [a.id, a.name]))
   const t = today()
   const currentKey = periodOf(t, household.startDay).key
@@ -29,9 +28,13 @@ export function Records() {
   const catName = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories])
   const memberName = useMemo(() => new Map(members.map((m) => [m.id, m.name])), [members])
 
-  const periodTx = transactions.filter((x) => inPeriod(x, period) && (!multi || !who || x.memberId === who))
-  const totalSpent = periodTx.filter((x) => isMySpend(x, roles)).reduce((s, x) => s + net(x), 0)
-  const byDate = spentByDate(periodTx, ctx, period)
+  // 합계와 달력은 기간 끝과 오늘 중 이른 날까지만 센다. 뒤 날짜로 미리 적은 기록은 목록에만 보인다.
+  const asOf = countedUntil(period, t)
+  const net = netAmounts(transactions, asOf)
+  const memberTx = transactions.filter((x) => !multi || !who || x.memberId === who)
+  const periodTx = memberTx.filter((x) => inPeriod(x, period))
+  const totalSpent = periodTx.filter((x) => x.date <= asOf && isMySpend(x, roles)).reduce((s, x) => s + net(x), 0)
+  const byDate = spentByDate(memberTx, ctx, period, t)
 
   const isUncat = (x: (typeof periodTx)[number]) => x.kind !== 'transfer' && !x.categoryId
   const uncatCount = periodTx.filter(isUncat).length
@@ -183,7 +186,8 @@ export function Records() {
             <Card key={d} className="py-4">
               <div className="flex items-baseline justify-between">
                 <h3 className="text-[14px] font-semibold text-sub">{dateLabel(d)}</h3>
-                <span className="num text-[13px] text-sub">{won(sum)}</span>
+                {/* 오늘 뒤 날짜는 아직 쓴 돈이 아니라 합계를 안 보인다 */}
+                {d <= asOf && <span className="num text-[13px] text-sub">{won(sum)}</span>}
               </div>
               <ul className="mt-1 divide-y divide-line">
                 {list.map((x) => {

@@ -1,8 +1,8 @@
-import { diffDays, type Period } from './period.ts'
+import { diffDays, kstDate, periodByKey, shiftKey, ymd, type Period, type Range } from './period.ts'
 import type { Account, AccountRole, Budget, Category, GroupKey, Tx } from './types.ts'
 import { SAVING_ROLES } from './types.ts'
 
-export const inPeriod = (t: Tx, p: Period) => t.date >= p.start && t.date <= p.end
+export const inPeriod = (t: Tx, p: Range) => t.date >= p.start && t.date <= p.end
 
 export function groupOf(categories: Category[]): Map<string, GroupKey> {
   return new Map(categories.map((c) => [c.id, c.groupKey]))
@@ -18,10 +18,13 @@ export interface Ctx {
   accounts: Account[]
 }
 
-/** 더치페이로 받은 돈을 지출별로 모은다(offsetOf → 받은 돈 합계) */
-function offsetsOf(txs: Tx[]): Map<string, number> {
+/** 더치페이로 받은 돈을 지출별로 모은다(offsetOf → 받은 돈 합계). asOf 를 주면 그날까지 받은 돈만 센다. */
+function offsetsOf(txs: Tx[], asOf?: string): Map<string, number> {
   const m = new Map<string, number>()
-  for (const t of txs) if (t.offsetOf && !t.canceledAt) m.set(t.offsetOf, (m.get(t.offsetOf) ?? 0) + t.amount)
+  for (const t of txs) {
+    if (!t.offsetOf || t.canceledAt || (asOf && t.date > asOf)) continue
+    m.set(t.offsetOf, (m.get(t.offsetOf) ?? 0) + t.amount)
+  }
   return m
 }
 
@@ -41,9 +44,12 @@ export function isLivingSpend(t: Tx, groups: Map<string, GroupKey>, roles: Map<s
   return !!t.accountId && roles.get(t.accountId) === 'living'
 }
 
-/** 기록별 실제 금액(더치페이로 받은 만큼 뺀 값). 0 아래로 내려가지 않는다. */
-export function netAmounts(txs: Tx[]): (t: Tx) => number {
-  const off = offsetsOf(txs)
+/**
+ * 기록별 실제 금액(더치페이로 받은 만큼 뺀 값). 0 아래로 내려가지 않는다.
+ * asOf(YYYY-MM-DD)를 주면 그날보다 뒤 날짜로 받은 돈은 아직 받은 돈이 아니라 빼지 않는다.
+ */
+export function netAmounts(txs: Tx[], asOf?: string): (t: Tx) => number {
+  const off = offsetsOf(txs, asOf)
   return (t) => Math.max(0, t.amount - (off.get(t.id) ?? 0))
 }
 
@@ -71,109 +77,289 @@ export function budgetByAccount(budgets: Budget[], period: string): Map<string, 
   return m
 }
 
-/** 기간 안에 이 계좌들로 옮긴 돈 */
-export function transferredTo(txs: Tx[], p: Period, accountIds: Set<string>): number {
+/** 기간 안에 이 계좌들로 옮긴 돈. exclude 를 주면 그 계좌들에서 옮긴 돈은 세지 않는다. */
+export function transferredTo(txs: Tx[], p: Range, accountIds: Set<string>, exclude?: Set<string>): number {
   let s = 0
-  for (const t of txs) if (inPeriod(t, p) && t.kind === 'transfer' && !t.canceledAt && t.toAccountId && accountIds.has(t.toAccountId)) s += t.amount
+  for (const t of txs) {
+    if (!inPeriod(t, p) || t.kind !== 'transfer' || t.canceledAt || !t.toAccountId || !accountIds.has(t.toAccountId)) continue
+    if (exclude && t.accountId && exclude.has(t.accountId)) continue
+    s += t.amount
+  }
   return s
 }
 
-/** 기간 안에 저축·투자 계좌로 옮긴 돈 */
+/** 기간 안에 저축·투자 계좌로 옮긴 돈. 보내는 계좌는 보지 않는다(비상금에서 적금으로 옮긴 돈도 센다). */
 export function savedIn(txs: Tx[], accounts: Account[], p: Period): number {
   return transferredTo(txs, p, new Set(accounts.filter((a) => SAVING_ROLES.includes(a.role)).map((a) => a.id)))
 }
 
 export interface LivingBudget {
   amount: number
-  /** account: 생활비 계좌 예산을 직접 정함 / category: 생활비 카테고리 예산 합계 / transfer: 이번 달 생활비 계좌로 넣은 돈 */
+  /** account: 생활비 계좌 예산을 직접 정함 / category: 생활비 카테고리 예산 합계 / transfer: 이번 달 다른 계좌에서 생활비 계좌로 넣은 돈 */
   source: 'account' | 'category' | 'transfer' | 'none'
 }
 
 /**
  * 이번 달 생활비 예산.
- * 직접 정한 값(생활비 계좌 예산)이 있으면 그것, 없으면 생활비 카테고리 예산 합계, 그것도 없으면 이번 달 생활비 계좌로 넣은 돈.
+ * 직접 정한 값(생활비 계좌 예산)이 있으면 그것, 없으면 생활비 카테고리 예산 합계,
+ * 그것도 없으면 이번 달 다른 계좌에서 생활비 계좌로 넣은 돈(생활비 계좌끼리 옮긴 돈은 빼고).
+ * 넣은 돈은 기간 첫날~오늘(todayStr)까지만 센다. 오늘보다 뒤 날짜로 미리 적은 이동은 아직 들어온 돈이 아니다.
+ * todayStr 를 주지 않으면 기간 끝까지 센다.
  */
-export function livingBudget(txs: Tx[], budgets: Budget[], ctx: Ctx, p: Period): LivingBudget {
+export function livingBudget(txs: Tx[], budgets: Budget[], ctx: Ctx, p: Period, todayStr?: string): LivingBudget {
   const living = ctx.accounts.filter((a) => a.role === 'living' && !a.archived)
   const byAcc = budgetByAccount(budgets, p.key)
   const direct = living.reduce((s, a) => s + (byAcc.get(a.id) ?? 0), 0)
   if (direct > 0) return { amount: direct, source: 'account' }
   const byCat = budgetByGroup(budgets, ctx.categories, p.key).living
   if (byCat > 0) return { amount: byCat, source: 'category' }
-  const moved = transferredTo(txs, p, new Set(living.map((a) => a.id)))
+  const end = todayStr && todayStr < p.end ? todayStr : p.end
+  // 숨긴 생활비 계좌에서 옮겨 온 돈도 생활비 계좌끼리 옮긴 돈이라 세지 않는다
+  const allLiving = new Set(ctx.accounts.filter((a) => a.role === 'living').map((a) => a.id))
+  const moved = transferredTo(txs, { start: p.start, end }, new Set(living.map((a) => a.id)), allLiving)
   if (moved > 0) return { amount: moved, source: 'transfer' }
   return { amount: 0, source: 'none' }
 }
 
-/** 카테고리별 쓴 돈(내 지출만, 예산 제외 건 빼고, 더치페이 뺀 금액). 미분류는 '' 키. */
-export function spentByCategory(txs: Tx[], ctx: Ctx, p: Period): Map<string, number> {
+/** 합계를 셀 마지막 날: 기간 끝과 오늘 중 이른 날. 그 뒤 날짜로 미리 적은 기록은 아직 쓴 돈이 아니다. */
+export function countedUntil(p: Period, todayStr: string): string {
+  return todayStr < p.end ? todayStr : p.end
+}
+
+/** 카테고리별 쓴 돈(내 지출만, 예산 제외 건 빼고, 더치페이 뺀 금액). 미분류는 '' 키. 오늘 뒤 날짜는 세지 않는다. */
+export function spentByCategory(txs: Tx[], ctx: Ctx, p: Period, todayStr: string): Map<string, number> {
   const roles = roleOf(ctx.accounts)
-  const net = netAmounts(txs)
+  const asOf = countedUntil(p, todayStr)
+  const net = netAmounts(txs, asOf)
   const m = new Map<string, number>()
   for (const t of txs) {
-    if (!inPeriod(t, p) || t.excluded || !isMySpend(t, roles)) continue
+    if (!inPeriod(t, p) || t.date > asOf || t.excluded || !isMySpend(t, roles)) continue
     const k = t.categoryId ?? ''
     m.set(k, (m.get(k) ?? 0) + net(t))
   }
   return m
 }
 
+/** 이 날수보다 오래된 잔액은 믿지 않는다(기록되지 않는 입금이 쌓였을 수 있다) */
+export const BALANCE_STALE_DAYS = 3
+
+/**
+ * 잔액을 쓸 수 있는지. ok 가 아니면 예산 기준으로 계산한다.
+ * inactive: 이번 기간이 아님 / no-account: 생활비 계좌 없음 / no-balance: 잔액이 하나라도 없음 /
+ * before-period: 잔액이 이번 기간 시작 전 값 / future: 잔액 시각이 오늘보다 뒤(시계 오류) / old: 3일 넘게 지남
+ */
+export type BalanceReason = 'ok' | 'inactive' | 'no-account' | 'no-balance' | 'before-period' | 'future' | 'old'
+
+/** 생활비 계좌(숨기지 않은 것)의 잔액 합과 그 잔액을 써도 되는지. 잔액 시각은 한국 날짜로 본다. */
+function livingBalance(accounts: Account[], p: Range, todayStr: string): { reason: BalanceReason; sum: number; balanceAt: string | null } {
+  const living = accounts.filter((a) => a.role === 'living' && !a.archived)
+  let latest: string | null = null
+  for (const a of living) if (a.balanceAt && (latest === null || Date.parse(a.balanceAt) > Date.parse(latest))) latest = a.balanceAt
+  const sum = living.reduce((s, a) => s + (a.balance ?? 0), 0)
+  const dates = living.map((a) => (a.balanceAt ? kstDate(a.balanceAt) : ''))
+  const reason: BalanceReason =
+    todayStr < p.start || todayStr > p.end
+      ? 'inactive'
+      : !living.length
+        ? 'no-account'
+        : living.some((a) => a.balance === null || a.balanceAt === null)
+          ? 'no-balance'
+          : dates.some((d) => d < p.start)
+            ? 'before-period'
+            : dates.some((d) => d > todayStr)
+              ? 'future'
+              : dates.some((d) => diffDays(d, todayStr) > BALANCE_STALE_DAYS)
+                ? 'old'
+                : 'ok'
+  return { reason, sum, balanceAt: latest }
+}
+
 export interface DailyAllowance {
   /** 생활비 예산 */
   budget: number
   budgetSource: LivingBudget['source']
-  /** 이번 기간에 쓴 생활비(예산 제외 건 빼고) */
+  /** 이번 기간 시작~오늘 쓴 생활비(예산 제외 건 빼고, 오늘보다 뒤 날짜 기록 빼고). 생활비 분석 합계와 같다 */
   spent: number
-  /** 예산 - 쓴 돈 */
+  /** 생활비 남은 돈. 잔액 모드면 생활비 계좌 잔액 합, 예산 모드면 예산 - 쓴 돈 */
   left: number
   /** 오늘 포함 남은 날 수. 기간이 지났으면 0 */
   daysLeft: number
-  /** 오늘 아침 기준 하루치: (예산 - 어제까지 쓴 돈) / 남은 날 */
+  /**
+   * 하루치. 잔액 모드: (잔액 합 + 오늘 생활비 계좌에서 나간 생활비) / 남은 날.
+   * 예산 모드: (예산 - 어제까지 쓴 돈) / 남은 날. 둘 다 내림.
+   */
   perDay: number
   spentToday: number
-  /** 오늘 더 쓸 수 있는 돈 = 하루치 - 오늘 쓴 돈. 음수면 오늘 몫을 넘김 */
+  /** 오늘 더 쓸 수 있는 돈 = 하루치 - 오늘 쓴 생활비 전체. 음수면 오늘 몫을 넘김 */
   todayLeft: number
   state: 'before' | 'active' | 'after'
+  /** balance: 생활비 계좌 잔액으로 계산 / budget: 예산 - 쓴 돈으로 계산 */
+  mode: 'balance' | 'budget'
+  /** 잔액을 안 쓴 이유. 잔액 모드면 'ok' */
+  reason: BalanceReason
+  /** 생활비 계좌 중 가장 늦은 잔액 시각 */
+  balanceAt: string | null
+  /** 생활비 계좌 잔액 합. 예산 모드면 null */
+  balanceNow: number | null
 }
 
-/** 홈 맨 위 "오늘 쓸 돈". 생활비만 센다. 고정비, 커플, 비정기, 예산 제외 건, 취소된 결제는 빠진다. */
+/**
+ * 홈 맨 위 "오늘 쓸 돈". 생활비만 센다. 고정비, 커플, 비정기, 예산 제외 건, 취소된 결제는 빠진다.
+ * 생활비 계좌 잔액을 쓸 수 있으면 잔액으로, 아니면 예산 - 쓴 돈으로 계산한다.
+ * 잔액에는 오늘 생활비 계좌에서 나간 돈이 이미 빠져 있다고 보고 그만큼 되돌려 하루치를 나눈다.
+ * 현금이나 다른 계좌에서 낸 생활비는 잔액과 상관없으니 오늘 쓴 돈에서만 뺀다.
+ */
 export function dailyAllowance(txs: Tx[], ctx: Ctx, budgets: Budget[], p: Period, todayStr: string): DailyAllowance {
   const groups = groupOf(ctx.categories)
   const roles = roleOf(ctx.accounts)
-  const net = netAmounts(txs)
-  const lb = livingBudget(txs, budgets, ctx, p)
+  const net = netAmounts(txs, todayStr)
+  const lb = livingBudget(txs, budgets, ctx, p, todayStr)
+  const bal = livingBalance(ctx.accounts, p, todayStr)
   let spent = 0
   let spentToday = 0
+  let fromLivingToday = 0
   for (const t of txs) {
-    if (!inPeriod(t, p) || t.excluded || !isLivingSpend(t, groups, roles)) continue
+    if (!inPeriod(t, p) || t.date > todayStr || t.excluded || !isLivingSpend(t, groups, roles)) continue
     const n = net(t)
     spent += n
-    if (t.date === todayStr) spentToday += n
+    if (t.date !== todayStr) continue
+    spentToday += n
+    if (t.payMethod !== 'cash' && t.accountId && roles.get(t.accountId) === 'living') fromLivingToday += n
   }
   const state = todayStr < p.start ? 'before' : todayStr > p.end ? 'after' : 'active'
   const daysLeft = state === 'active' ? diffDays(todayStr, p.end) + 1 : state === 'before' ? p.days : 0
   const spentBefore = state === 'active' ? spent - spentToday : spent
-  const perDay = daysLeft > 0 ? Math.max(0, Math.floor((lb.amount - spentBefore) / daysLeft)) : 0
+  const useBalance = bal.reason === 'ok'
+  const perDay =
+    daysLeft <= 0
+      ? 0
+      : useBalance
+        ? Math.floor((bal.sum + fromLivingToday) / daysLeft)
+        : Math.max(0, Math.floor((lb.amount - spentBefore) / daysLeft))
   return {
     budget: lb.amount,
     budgetSource: lb.source,
     spent,
-    left: lb.amount - spent,
+    left: useBalance ? bal.sum : lb.amount - spent,
     daysLeft,
     perDay,
     spentToday: state === 'active' ? spentToday : 0,
     todayLeft: state === 'active' ? perDay - spentToday : 0,
     state,
+    mode: useBalance ? 'balance' : 'budget',
+    reason: bal.reason,
+    balanceAt: bal.balanceAt,
+    balanceNow: useBalance ? bal.sum : null,
   }
 }
 
-/** 날짜별 쓴 돈(내 지출 전부, 예산 제외 건 포함: 실제로 나간 돈을 보여준다) */
-export function spentByDate(txs: Tx[], ctx: Ctx, p: Period): Map<string, number> {
+/**
+ * 지난달 같은 날까지의 범위. 이번 범위는 기간 첫날~오늘.
+ * 지난 범위는 지난 기간 첫날부터, 지난 기간 안에서 오늘과 같은 날짜(일)까지.
+ * 그 날짜가 지난 기간에 없으면 지난 기간 끝까지.
+ * 예) 시작일 25, 오늘 12/10 → 10/25~11/10. 시작일 1, 오늘 3/30 → 2/1~2/28. 시작일 25, 오늘 3/30 → 2/25~3/24. 시작일 25, 오늘 10/31 → 9/25~10/24.
+ */
+export function lastPeriodSameRange(p: Period, todayStr: string): { cur: Range; prev: Range } {
+  const end = todayStr < p.start ? p.start : todayStr > p.end ? p.end : todayStr
+  const q = periodByKey(shiftKey(p.key, -1), Number(p.start.slice(8, 10)))
+  const day = Number(end.slice(8, 10))
+  // 그 날짜는 시작일 이상이면 지난 기간이 시작하는 달, 아니면 그다음 달에 있다
+  let [y, m] = q.start.split('-').map(Number)
+  if (day < Number(q.start.slice(8, 10))) [y, m] = m === 12 ? [y + 1, 1] : [y, m + 1]
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate()
+  const prevEnd = day > daysInMonth ? q.end : ymd(y, m, day)
+  return { cur: { start: p.start, end }, prev: { start: q.start, end: prevEnd < q.start ? q.start : prevEnd > q.end ? q.end : prevEnd } }
+}
+
+/**
+ * 생활비 분석에 넣는 기록과 실제 금액: 범위 안, 생활비 지출, 예산 제외 아님, 더치페이 뺀 금액이 0보다 큼.
+ * 더치페이로 받은 돈도 범위 끝 날짜까지 받은 것만 뺀다(이번 범위 끝은 오늘이라 오늘보다 뒤 날짜로 받은 돈은 빼지 않는다).
+ */
+function livingRows(txs: Tx[], ctx: Ctx, range: Range): { t: Tx; amount: number }[] {
+  const groups = groupOf(ctx.categories)
   const roles = roleOf(ctx.accounts)
-  const net = netAmounts(txs)
+  const net = netAmounts(txs, range.end)
+  const out: { t: Tx; amount: number }[] = []
+  for (const t of txs) {
+    if (!inPeriod(t, range) || t.excluded || !isLivingSpend(t, groups, roles)) continue
+    const amount = net(t)
+    if (amount > 0) out.push({ t, amount })
+  }
+  return out
+}
+
+/** 범위 안 생활비를 카테고리별로 모은다. 카테고리 없이 생활비 계좌에서 나간 돈은 '' 키(미분류). */
+export function livingByCategory(txs: Tx[], ctx: Ctx, range: Range): Map<string, number> {
+  const m = new Map<string, number>()
+  for (const { t, amount } of livingRows(txs, ctx, range)) {
+    const k = t.categoryId ?? ''
+    m.set(k, (m.get(k) ?? 0) + amount)
+  }
+  return m
+}
+
+export interface MerchantRank {
+  /** 대표 가게 이름. 가게가 없으면 '' */
+  merchant: string
+  amount: number
+  count: number
+}
+
+/** 범위 안 생활비 가게 순위. 저장된 가게 이름(서버가 저장할 때 정리함)으로 묶는다. 금액, 건수 많은 순, 이름순. */
+export function merchantRanking(txs: Tx[], ctx: Ctx, range: Range): MerchantRank[] {
+  const m = new Map<string, MerchantRank>()
+  for (const { t, amount } of livingRows(txs, ctx, range)) {
+    const k = t.merchant.trim()
+    const r = m.get(k) ?? { merchant: k, amount: 0, count: 0 }
+    r.amount += amount
+    r.count += 1
+    m.set(k, r)
+  }
+  return [...m.values()].sort(
+    (a, b) => b.amount - a.amount || b.count - a.count || (a.merchant < b.merchant ? -1 : a.merchant > b.merchant ? 1 : 0),
+  )
+}
+
+export interface LivingAnalysis {
+  /** 이번 범위(기간 시작~오늘) 생활비 합계. 오늘 쓸 돈의 spent 와 같다 */
+  total: number
+  /** 지난 범위 생활비 합계 */
+  prevTotal: number
+  cur: Range
+  prev: Range
+  /** key: 카테고리 id, '' 는 미분류. share: 이번 합계에서 차지하는 % */
+  categories: { key: string; amount: number; prev: number; share: number }[]
+  merchants: MerchantRank[]
+  /** 지난 범위가 끝나기 전 기록이 하나라도 있는가. 없으면 비교할 데이터가 없다 */
+  hasPrev: boolean
+}
+
+/** 홈 생활비 분석: 카테고리 비중, 지난달 같은 날까지 대비, 가게 순위 */
+export function livingAnalysis(txs: Tx[], ctx: Ctx, p: Period, todayStr: string): LivingAnalysis {
+  const { cur, prev } = lastPeriodSameRange(p, todayStr)
+  const now = livingByCategory(txs, ctx, cur)
+  const before = livingByCategory(txs, ctx, prev)
+  const sum = (m: Map<string, number>) => [...m.values()].reduce((s, v) => s + v, 0)
+  const total = sum(now)
+  const keys = new Set([...now.keys(), ...before.keys()])
+  const categories = [...keys]
+    .map((key) => {
+      const amount = now.get(key) ?? 0
+      return { key, amount, prev: before.get(key) ?? 0, share: total > 0 ? Math.round((amount / total) * 100) : 0 }
+    })
+    .sort((a, b) => b.amount - a.amount || b.prev - a.prev)
+  const hasPrev = txs.some((t) => t.date <= prev.end)
+  return { total, prevTotal: sum(before), cur, prev, categories, merchants: merchantRanking(txs, ctx, cur), hasPrev }
+}
+
+/** 날짜별 쓴 돈(내 지출 전부, 예산 제외 건 포함: 실제로 나간 돈을 보여준다). 오늘 뒤 날짜는 세지 않는다. */
+export function spentByDate(txs: Tx[], ctx: Ctx, p: Period, todayStr: string): Map<string, number> {
+  const roles = roleOf(ctx.accounts)
+  const asOf = countedUntil(p, todayStr)
+  const net = netAmounts(txs, asOf)
   const m = new Map<string, number>()
   for (const t of txs) {
-    if (!inPeriod(t, p) || !isMySpend(t, roles)) continue
+    if (!inPeriod(t, p) || t.date > asOf || !isMySpend(t, roles)) continue
     m.set(t.date, (m.get(t.date) ?? 0) + net(t))
   }
   return m

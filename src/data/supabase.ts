@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 import type { AuthUser, Household, Snapshot, TableName, Tables } from '../lib/types'
+import { fetchAll } from '../lib/paging'
 import type { DataAdapter, NewHousehold } from './adapter'
 
 // 주의: 이 어댑터는 Supabase 프로젝트가 아직 없어서 실제 DB 로는 돌려보지 못했다.
@@ -11,6 +12,8 @@ const mapKeys = (o: Record<string, unknown>, f: (s: string) => string) =>
   Object.fromEntries(Object.entries(o).map(([k, v]) => [f(k), v]))
 const toRow = (o: object) => mapKeys(o as Record<string, unknown>, snake)
 const fromRow = <T>(o: Record<string, unknown>) => mapKeys(o, camel) as T
+
+const withoutBalance = ({ balance: _b, balance_at: _t, ...rest }: Record<string, unknown>) => rest
 
 const toUser = (u: User): AuthUser => ({ id: u.id, name: (u.email ?? '나').split('@')[0] })
 
@@ -51,27 +54,30 @@ export class SupabaseAdapter implements DataAdapter {
     if (me.error) throw me.error
     if (!me.data) return null
     const hid = me.data.household_id as string
+    // 표마다 1,000건 제한이 있어 id 순으로 끝까지 나눠 받는다
+    const all = (table: TableName) =>
+      fetchAll<Record<string, unknown>>((from, to) => this.sb.from(table).select('*').eq('household_id', hid).order('id').range(from, to))
     const [h, members, categories, budgets, transactions, rules, accounts, settlements] = await Promise.all([
       this.sb.from('households').select('*').eq('id', hid).single(),
-      this.sb.from('members').select('*').eq('household_id', hid),
-      this.sb.from('categories').select('*').eq('household_id', hid),
-      this.sb.from('budgets').select('*').eq('household_id', hid),
-      this.sb.from('transactions').select('*').eq('household_id', hid),
-      this.sb.from('rules').select('*').eq('household_id', hid),
-      this.sb.from('accounts').select('*').eq('household_id', hid),
-      this.sb.from('settlements').select('*').eq('household_id', hid),
+      all('members'),
+      all('categories'),
+      all('budgets'),
+      all('transactions'),
+      all('rules'),
+      all('accounts'),
+      all('settlements'),
     ])
-    for (const r of [h, members, categories, budgets, transactions, rules, accounts, settlements]) if (r.error) throw r.error
-    const rows = <T>(d: unknown) => (d as Record<string, unknown>[]).map((r) => fromRow<T>(r))
+    if (h.error) throw h.error
+    const rows = <T>(d: Record<string, unknown>[]) => d.map((r) => fromRow<T>(r))
     return {
       household: fromRow<Household>(h.data),
-      members: rows(members.data),
-      categories: rows(categories.data),
-      budgets: rows(budgets.data),
-      transactions: rows(transactions.data),
-      rules: rows(rules.data),
-      accounts: rows(accounts.data),
-      settlements: rows(settlements.data),
+      members: rows(members),
+      categories: rows(categories),
+      budgets: rows(budgets),
+      transactions: rows(transactions),
+      rules: rows(rules),
+      accounts: rows(accounts),
+      settlements: rows(settlements),
     }
   }
 
@@ -94,7 +100,9 @@ export class SupabaseAdapter implements DataAdapter {
   }
   async upsert<T extends TableName>(table: T, rows: Tables[T][]) {
     if (!rows.length) return
-    const { error } = await this.sb.from(table).upsert(rows.map(toRow))
+    // 계좌 잔액은 알림(collect)이 더 새 값을 저장했을 수 있어서, 앱이 들고 있던 옛 잔액으로 덮어쓰지 않는다.
+    const body = rows.map(toRow).map((r) => (table === 'accounts' ? withoutBalance(r) : r))
+    const { error } = await this.sb.from(table).upsert(body)
     if (error) throw error
   }
   async remove(table: TableName, ids: string[]) {

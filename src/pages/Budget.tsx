@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { PeriodNav } from '../components/PeriodNav'
 import { AmountInput, Button, Card, Page, cx } from '../components/ui'
-import { budgetByAccount, budgetByGroup } from '../lib/calc'
+import { budgetByAccount, budgetByGroup, livingBudget, type LivingBudget } from '../lib/calc'
 import { won } from '../lib/format'
 import { periodByKey, periodOf, shiftKey, today } from '../lib/period'
 import { GROUP_LABEL, ROLE_LABEL, SAVING_ROLES, type GroupKey } from '../lib/types'
@@ -13,12 +13,19 @@ const HINT: Record<GroupKey, string> = {
   income: '들어오는 돈',
   fixed: '매달 똑같이 나가는 돈',
   couple: '커플통장에 넣는 돈. 내 지출로 쳐요.',
-  living: '생활비. "오늘 쓸 돈"은 여기서 계산해요. 비워 두면 이번 달 생활비 통장에 넣은 돈을 예산으로 써요.',
+  living: '"오늘 쓸 돈"은 잔액을 알면 잔액으로, 모르면 이 예산으로 계산해요.',
   irregular: '가끔 나가는 큰돈. 생활비와 따로 봐요.',
+}
+/** 지금 생활비 예산이 어디서 왔는지 */
+const LIVING_SOURCE: Record<LivingBudget['source'], string> = {
+  account: '직접 정한 금액이에요',
+  category: '카테고리 예산을 더한 금액이에요',
+  transfer: '이번 달 다른 계좌에서 생활비 통장에 넣은 돈이에요',
+  none: '아직 정하지 않았어요',
 }
 
 export function Budget() {
-  const { household, categories, budgets, columns, multi, activeAccounts } = useData()
+  const { household, categories, budgets, transactions, accounts, columns, multi, activeAccounts } = useData()
   const setBudget = useStore((s) => s.setBudget)
   const setAccountBudget = useStore((s) => s.setAccountBudget)
   const copyPrev = useStore((s) => s.copyBudgetFromPrev)
@@ -35,11 +42,16 @@ export function Budget() {
   const saving = savingAccounts.reduce((s, a) => s + (byAcc.get(a.id) ?? 0), 0)
   const accountAmountOf = (accountId: string, memberId: string) =>
     mine.find((b) => b.accountId === accountId && b.memberId === memberId)?.amount ?? 0
-  const unassigned = sum.income - saving - sum.fixed - sum.couple - sum.living - sum.irregular
+  const livingAccounts = activeAccounts.filter((a) => a.role === 'living')
+  // 넣은 돈은 오늘까지 들어온 것만 센다(지난 기간은 기간 끝까지)
+  const living = livingBudget(transactions, budgets, { categories, accounts }, period, today())
+  /** 묶음별 예산. 생활비는 실제로 "오늘 쓸 돈"이 쓰는 생활비 예산 */
+  const groupAmount = (k: GroupKey) => (k === 'living' ? living.amount : sum[k])
+  const unassigned = sum.income - saving - sum.fixed - sum.couple - living.amount - sum.irregular
   const summary: { label: string; amount: number; sign: string }[] = [
     { label: GROUP_LABEL.income, amount: sum.income, sign: '' },
     { label: '저축·투자', amount: saving, sign: '−' },
-    ...ORDER.filter((k) => k !== 'income').map((k) => ({ label: GROUP_LABEL[k], amount: sum[k], sign: '−' })),
+    ...ORDER.filter((k) => k !== 'income').map((k) => ({ label: GROUP_LABEL[k], amount: groupAmount(k), sign: '−' })),
   ]
   const prevCount = budgets.filter((b) => b.period === shiftKey(key, -1)).length
   // 숨긴 카테고리도 이 달에 예산이 있으면 보여준다.
@@ -129,9 +141,42 @@ export function Budget() {
           <Card>
             <div className="flex items-baseline justify-between">
               <h2 className="text-[17px] font-bold">{GROUP_LABEL[gk]}</h2>
-              <span className="num text-[15px] font-bold">{won(sum[gk])}</span>
+              <span className="num text-[15px] font-bold">{won(groupAmount(gk))}</span>
             </div>
             <p className="mt-0.5 text-[13px] text-sub">{HINT[gk]}</p>
+
+            {gk === 'living' && (
+              <div className="mt-4 border-b border-line pb-4">
+                {/* 금액은 카드 제목 옆에 이미 있으니 여기서는 어디서 온 값인지만 보인다 */}
+                <p className="text-[15px] font-semibold">
+                  생활비 예산 <span className="ml-1 text-[13px] font-normal text-sub" data-testid="living-source">{LIVING_SOURCE[living.source]}</span>
+                </p>
+                <ul className="mt-3 flex flex-col gap-2">
+                  {livingAccounts.map((a) => (
+                    <li key={a.id} className="flex items-center gap-2">
+                      <span className={cx('shrink-0 truncate text-[15px] font-medium', multi ? 'w-[60px]' : 'flex-1')}>
+                        {a.name}
+                        <span className="ml-1 text-[12px] text-sub">직접 정하기</span>
+                      </span>
+                      {columns.map((m) => (
+                        <BudgetCell
+                          key={m.id + key}
+                          label={multi ? `${a.name} ${m.name} 생활비 예산` : `${a.name} 생활비 예산`}
+                          value={accountAmountOf(a.id, m.id)}
+                          onCommit={(n) => setAccountBudget(key, a.id, m.id, n)}
+                          compact={multi}
+                        />
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+                {livingAccounts.length > 0 ? (
+                  <p className="mt-2 text-[12px] text-faint">0으로 지우면 기본값으로 돌아가요.</p>
+                ) : (
+                  <p className="mt-3 text-[14px] text-sub">설정 → 내 계좌에서 생활비 계좌를 추가해 주세요.</p>
+                )}
+              </div>
+            )}
 
             {multi && (
               <div className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-sub">
