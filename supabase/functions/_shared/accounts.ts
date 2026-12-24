@@ -17,16 +17,26 @@ const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase()
  * 4) 그래도 없으면 역할로 찾는다(카드 결제 → 생활비, 농협 → 월급)
  */
 export function resolveAccount<A extends AccountLike>(accounts: A[], bank: string, text: string, fallbackRole: string): A | null {
+  return pickAccount(accounts, bank, text, fallbackRole).account
+}
+
+/**
+ * resolveAccount 와 같은 순서로 고르고, 구분 글 없는 같은 은행 계좌가 여럿이라 역할로 짐작했는지(guessed)도 알려 준다.
+ * 은행이 맞는 계좌가 없어 역할로 고른 것도 짐작이다.
+ * 예: 기본 계좌 그대로면 토스 생활비통장과 커플통장이 둘 다 구분 글이 없어서 토스 입금은 늘 생활비로 짐작한다.
+ */
+export function pickAccount<A extends AccountLike>(accounts: A[], bank: string, text: string, fallbackRole: string): { account: A | null; guessed: boolean } {
   const live = accounts.filter((a) => !a.archived)
   const t = norm(text)
   const sameBank = live.filter((a) => a.bank && (norm(bank).includes(norm(a.bank)) || norm(a.bank).includes(norm(bank))))
   const byText = sameBank
     .filter((a) => a.matchText && t.includes(norm(a.matchText)))
     .sort((x, y) => norm(y.matchText).length - norm(x.matchText).length)
-  if (byText.length) return byText[0]
+  if (byText.length) return { account: byText[0], guessed: false }
   const plain = sameBank.filter((a) => !a.matchText)
-  if (plain.length === 1) return plain[0]
-  if (plain.length > 1) return plain.find((a) => a.role === fallbackRole) ?? plain[0]
-  if (sameBank.length === 1) return sameBank[0]
-  return live.find((a) => a.role === fallbackRole) ?? null
+  if (plain.length === 1) return { account: plain[0], guessed: false }
+  if (plain.length > 1) return { account: plain.find((a) => a.role === fallbackRole) ?? plain[0], guessed: true }
+  if (sameBank.length === 1) return { account: sameBank[0], guessed: false }
+  const byRole = live.find((a) => a.role === fallbackRole) ?? null
+  return { account: byRole, guessed: !!byRole }
 }

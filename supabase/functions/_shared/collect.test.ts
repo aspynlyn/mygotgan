@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { Account } from '../../../src/lib/types'
 import * as collect from './collect'
@@ -65,16 +66,66 @@ describe('pickMergeTarget', () => {
 })
 
 describe('planDeposit: 입금 처리 순서', () => {
+  // 3번 묶음: role(입금 계좌 역할) 인자와 'review' 결과를 더한다.
+  // 짝 없고 규칙에도 안 걸린 생활비·월급 계좌 입금은 확인 필요 수입 거래로 만든다('review'). 그 밖(계좌 모름, 커플 등)은 지금처럼 'deposit'.
   it('같은 금액 이동 짝이 있으면 수입 규칙보다 먼저 합친다(이체가 수입으로 두 번 잡히지 않게)', () => {
-    expect(planDeposit({ hasPair: true, rule: 'income' })).toBe('merged')
-    expect(planDeposit({ hasPair: true, rule: 'ignore' })).toBe('merged')
-    expect(planDeposit({ hasPair: true, rule: null })).toBe('merged')
+    expect(planDeposit({ hasPair: true, rule: 'income', role: 'living' })).toBe('merged')
+    expect(planDeposit({ hasPair: true, rule: 'ignore', role: 'living' })).toBe('merged')
+    expect(planDeposit({ hasPair: true, rule: null, role: 'salary' })).toBe('merged')
   })
 
   it('짝이 없을 때만 규칙을 본다', () => {
-    expect(planDeposit({ hasPair: false, rule: 'income' })).toBe('income')
-    expect(planDeposit({ hasPair: false, rule: 'ignore' })).toBe('ignored')
-    expect(planDeposit({ hasPair: false, rule: null })).toBe('deposit')
+    expect(planDeposit({ hasPair: false, rule: 'ignore', role: 'living' })).toBe('ignored')
+    expect(planDeposit({ hasPair: false, rule: 'income', role: 'couple' })).toBe('income')
+    expect(planDeposit({ hasPair: false, rule: 'income', role: null })).toBe('income')
+  })
+
+  it('규칙이 없으면 생활비·월급 계좌 입금은 확인 필요로 기록한다', () => {
+    expect(planDeposit({ hasPair: false, rule: null, role: 'salary' })).toBe('review')
+    expect(planDeposit({ hasPair: false, rule: null, role: 'living' })).toBe('review')
+  })
+
+  it('그 밖의 계좌나 계좌를 모르는 입금은 수집함에만 남긴다', () => {
+    expect(planDeposit({ hasPair: false, rule: null, role: 'couple' })).toBe('deposit')
+    expect(planDeposit({ hasPair: false, rule: null, role: 'emergency' })).toBe('deposit')
+    expect(planDeposit({ hasPair: false, rule: null, role: null })).toBe('deposit')
+  })
+
+  it('계좌를 역할로 짐작했으면(구분 글 없는 같은 은행 계좌가 여럿) 확인 필요로 만들지 않는다', () => {
+    expect(planDeposit({ hasPair: false, rule: null, role: 'living', accountGuessed: true })).toBe('deposit')
+    expect(planDeposit({ hasPair: false, rule: null, role: 'living', accountGuessed: false })).toBe('review')
+    // 짝과 규칙은 짐작과 상관없이 먼저 본다
+    expect(planDeposit({ hasPair: true, rule: null, role: 'living', accountGuessed: true })).toBe('merged')
+    expect(planDeposit({ hasPair: false, rule: 'income', role: 'living', accountGuessed: true })).toBe('income')
+  })
+})
+
+// 순서: 토스 입금 알림 먼저(확인 전 입금 d, inbox 'review') → 이동 규칙 농협 출금(이동 m 을 만들고 d 를 지움)
+// → 30분 안에 토스로 같은 금액의 다른 입금(회사 100,000). 이 입금은 m 의 짝이 아니라 따로 기록돼야 한다.
+describe('입금 먼저 → 이동 규칙 출금 → 같은 금액 다른 입금', () => {
+  const src = readFileSync(new URL('../collect/index.ts', import.meta.url), 'utf8')
+  const m = { id: 'm', createdAt: '2026-12-25T01:05:00.000Z' }
+
+  it('출금이 지운 입금의 inbox 줄을 이동에 합친 것으로 바꾸므로, 다음 입금은 그 이동과 합쳐지지 않고 확인 필요로 기록된다', () => {
+    // index.ts 가 d 를 지우기 전에 d 의 inbox 줄을 status 'merged', transaction_id = m 으로 바꾼다 → 합친 이동 목록에 m 이 들어간다
+    const mergedIds = new Set(['m'])
+    const pair = pickMergeTarget([m], mergedIds)
+    expect(pair).toBeNull()
+    expect(planDeposit({ hasPair: !!pair, rule: null, role: 'living' })).toBe('review')
+  })
+
+  it('index.ts: 확인 전 입금을 지우기 전에 그 inbox 줄을 merged 와 새 이동 id 로 바꾼다', () => {
+    const at = src.indexOf("if (twinId) {")
+    expect(at).toBeGreaterThan(-1)
+    const block = src.slice(at, src.indexOf("let message: string", at))
+    const upd = block.indexOf(".from('inbox')")
+    const del = block.indexOf(".delete()")
+    expect(upd).toBeGreaterThan(-1)
+    expect(del).toBeGreaterThan(upd)
+    expect(block).toContain("update({ status: 'merged', transaction_id: tx.id })")
+    expect(block).toContain(".eq('status', 'review')")
+    expect(block).toContain(".eq('transaction_id', twinId)")
+    expect(block).toContain(".eq('household_id', hid)")
   })
 })
 

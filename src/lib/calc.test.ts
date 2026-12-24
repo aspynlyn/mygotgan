@@ -686,3 +686,91 @@ describe('생활비 계좌로 넣은 돈은 다른 계좌에서 들어온 것만
     expect(livingBudget(txs, [], two, p)).toEqual({ amount: 0, source: 'none' })
   })
 })
+
+// 3번 묶음 확인함. 계약:
+// - inInbox(t, roles): !t.canceledAt && (t.review || (t.kind === 'expense' && !t.categoryId && 계좌 역할 ≠ couple)). 기간과 상관없다.
+//   커플통장 안에서 쓴 돈은 별도 장부라 미분류여도 넣지 않는다.
+// - inboxItems(txs, roles): inInbox 인 기록 전부. date 오름차순, 같은 날이면 createdAt 오름차순.
+// - 확인 전 입금(review=true)은 더치페이 차감을 포함해 어떤 합계에도 넣지 않는다.
+describe('확인함에 넣는 기록(inInbox)', () => {
+  const inInbox = (t: Tx) => calc.inInbox(t, calc.roleOf(accounts))
+
+  it('미분류 지출은 넣고, 취소된 미분류 지출은 뺀다', () => {
+    expect(inInbox(tx('2026-12-10', null, 5000))).toBe(true)
+    expect(inInbox(tx('2026-12-10', null, 5000, { canceledAt: '2026-12-11T00:00:00Z' }))).toBe(false)
+  })
+  it('확인 전 입금은 넣는다', () => {
+    expect(inInbox(tx('2026-12-10', null, 50000, { kind: 'income', review: true }))).toBe(true)
+  })
+  it('처리한 더치페이 입금(카테고리 없음, review false)은 뺀다', () => {
+    expect(inInbox(tx('2026-12-10', null, 10000, { kind: 'income', offsetOf: 'e1', review: false }))).toBe(false)
+  })
+  it('내 계좌 이동은 뺀다', () => {
+    expect(inInbox(tx('2026-12-10', null, 300000, { kind: 'transfer', accountId: 'nh', toAccountId: 'toss' }))).toBe(false)
+  })
+  it('확인 필요 농협 출금은 넣는다', () => {
+    expect(inInbox(tx('2026-12-10', null, 300000, { accountId: 'nh', payMethod: 'transfer', review: true }))).toBe(true)
+  })
+  it('분류된 지출은 뺀다', () => {
+    expect(inInbox(tx('2026-12-10', 'food', 5000))).toBe(false)
+  })
+  it('커플통장 안에서 쓴 미분류 지출은 뺀다(별도 장부). 확인 필요 표시가 있으면 넣는다', () => {
+    expect(inInbox(tx('2026-12-10', null, 5000, { accountId: 'moim' }))).toBe(false)
+    expect(inInbox(tx('2026-12-10', null, 5000, { accountId: 'moim', payMethod: 'transfer', review: true }))).toBe(true)
+    expect(inInbox(tx('2026-12-10', null, 5000, { accountId: 'toss' }))).toBe(true)
+  })
+})
+
+describe('확인함 순서(inboxItems)', () => {
+  it('기간이 다른 기록도 넣고 날짜, 같은 날이면 기록 시각 오름차순', () => {
+    const a = tx('2026-11-20', null, 1000, { createdAt: '2026-11-20T03:00:00Z' })
+    const b = tx('2026-12-24', null, 2000, { createdAt: '2026-12-24T05:00:00Z' })
+    const c = tx('2026-12-24', null, 3000, { createdAt: '2026-12-24T01:00:00Z' })
+    const d = tx('2026-12-01', null, 4000, { kind: 'income', review: true, createdAt: '2026-12-01T00:00:00Z' })
+    const done = tx('2026-12-02', 'food', 5000)
+    expect(calc.inboxItems([b, done, a, c, d], calc.roleOf(accounts)).map((t) => t.amount)).toEqual([1000, 4000, 3000, 2000])
+  })
+})
+
+describe('확인 전 입금은 어떤 합계에도 넣지 않는다', () => {
+  const p = periodByKey('2026-12', 1)
+  const today = '2026-12-24'
+  const meal = tx(today, 'food', 30000)
+  const pending = tx(today, null, 10000, { kind: 'income', review: true, offsetOf: meal.id })
+
+  it('review 입금이 더치페이로 연결돼 있어도 쓴 돈, 오늘 남은 돈, 분석, 예산이 그대로다', () => {
+    const before = [meal]
+    const after = [meal, pending]
+    const a0 = dailyAllowance(before, ctx, budgets, p, today)
+    const a1 = dailyAllowance(after, ctx, budgets, p, today)
+    expect(a1.spent).toBe(a0.spent)
+    expect(a1.todayLeft).toBe(a0.todayLeft)
+    expect(spentByCategory(after, ctx, p, today).get('food')).toBe(spentByCategory(before, ctx, p, today).get('food'))
+    expect(livingAnalysis(after, ctx, p, today).total).toBe(livingAnalysis(before, ctx, p, today).total)
+    expect(livingBudget(after, budgets, ctx, p, today)).toEqual(livingBudget(before, budgets, ctx, p, today))
+    expect(spentByDate(after, ctx, p, today).get(today)).toBe(30000)
+  })
+
+  it('확인해서 review 가 꺼지면 그 지출이 줄어든다', () => {
+    const done = { ...pending, review: false }
+    expect(dailyAllowance([meal, done], ctx, budgets, p, today).spent).toBe(20000)
+    expect(spentByCategory([meal, done], ctx, p, today).get('food')).toBe(20000)
+  })
+
+  it('생활비 계좌에 들어온 review 입금은 생활비 예산(넣은 돈)에 안 들어간다', () => {
+    const moved = tx('2026-12-01', null, 800000, { kind: 'transfer', accountId: 'nh', toAccountId: 'toss' })
+    const dep = tx('2026-12-05', null, 50000, { kind: 'income', review: true, accountId: 'toss', payMethod: 'transfer' })
+    expect(livingBudget([moved, dep], [], ctx, p, today)).toEqual({ amount: 800000, source: 'transfer' })
+  })
+})
+
+describe('더치페이 차감은 수입만', () => {
+  it('지출 기록에 offsetOf 가 잘못 붙어도 다른 지출을 줄이지 않는다', async () => {
+    const { netAmounts } = await import('./calc')
+    const base = { householdId: 'h', date: '2026-12-20', accountId: 'a', toAccountId: null, categoryId: null, merchant: '', canceledAt: null, review: false, memberId: 'm', payMethod: 'card' as const, payMemberId: null, memo: '', source: 'manual', raw: null, excluded: false, createdAt: '' }
+    const meal = { ...base, id: 'e1', kind: 'expense' as const, amount: 30000, offsetOf: null }
+    const wrong = { ...base, id: 'o1', kind: 'expense' as const, amount: 50000, offsetOf: 'e1' }
+    const back = { ...base, id: 'd1', kind: 'income' as const, amount: 10000, offsetOf: 'e1' }
+    expect(netAmounts([meal, wrong, back])(meal)).toBe(20000)
+  })
+})

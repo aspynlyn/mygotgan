@@ -1,6 +1,6 @@
 // collect/index.ts 에서 뺀 순수 계산. DB 없이 단위 테스트한다.
 import { kstDate } from '../../../src/lib/period.ts'
-import type { Account } from '../../../src/lib/types.ts'
+import type { Account, AccountRole } from '../../../src/lib/types.ts'
 
 /** 내 계좌 이동의 반대편 알림(예: 농협 출금 뒤 토스 입금)을 같은 건으로 보는 시간 */
 export const MERGE_WINDOW_MS = 30 * 60 * 1000
@@ -50,16 +50,21 @@ export function pickMergeTarget(candidates: TransferRow[], mergedIds: ReadonlySe
   return hit
 }
 
-/** 입금 알림을 어떻게 처리할지 */
-export type DepositPlan = 'merged' | 'ignored' | 'income' | 'deposit'
+/** 입금 알림을 어떻게 처리할지. review: 확인 필요 수입 거래로 기록 / deposit: 수집함에만 남김 */
+export type DepositPlan = 'merged' | 'ignored' | 'income' | 'review' | 'deposit'
 
 /**
  * 입금 알림 처리 순서. 같은 금액의 내 계좌 이동 반대편이면 먼저 합친다.
  * 짝이 없을 때만 규칙을 본다(보낸 사람 이름에 수입 규칙이 걸려도 내 계좌 이동이 수입으로 두 번 잡히지 않게).
+ * 규칙에도 안 걸린 생활비·월급 계좌 입금은 확인함에서 고르게 확인 필요로 기록한다. 그 밖의 계좌나 계좌를 모르면 수집함에만 남긴다.
+ * accountGuessed: 계좌를 구분 글로 찾지 못하고 역할로 짐작했다(accounts.ts pickAccount). 이때는 커플통장 입금일 수 있어서
+ * 확인 필요로 만들지 않고 수집함에만 남긴다. 그 계좌에 구분 글을 넣으면 확인함으로 온다.
  */
-export function planDeposit(o: { hasPair: boolean; rule: 'ignore' | 'income' | null }): DepositPlan {
+export function planDeposit(o: { hasPair: boolean; rule: 'ignore' | 'income' | null; role: AccountRole | null; accountGuessed?: boolean }): DepositPlan {
   if (o.hasPair) return 'merged'
   if (o.rule === 'ignore') return 'ignored'
   if (o.rule === 'income') return 'income'
+  if (o.accountGuessed) return 'deposit'
+  if (o.role === 'living' || o.role === 'salary') return 'review'
   return 'deposit'
 }

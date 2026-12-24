@@ -18,14 +18,37 @@ export interface Ctx {
   accounts: Account[]
 }
 
-/** 더치페이로 받은 돈을 지출별로 모은다(offsetOf → 받은 돈 합계). asOf 를 주면 그날까지 받은 돈만 센다. */
+/**
+ * 더치페이로 받은 돈을 지출별로 모은다(offsetOf → 받은 돈 합계). asOf 를 주면 그날까지 받은 돈만 센다.
+ * 확인 전 입금(review)은 빼고 센다. 확인 전 입금은 어떤 합계에도 넣지 않는다.
+ * 다른 합계는 지출·이동만 세서 확인 전 수입이 끼어들 곳이 여기뿐이다.
+ */
 function offsetsOf(txs: Tx[], asOf?: string): Map<string, number> {
   const m = new Map<string, number>()
   for (const t of txs) {
-    if (!t.offsetOf || t.canceledAt || (asOf && t.date > asOf)) continue
+    // 더치페이는 들어온 돈(수입)만 지출을 줄인다
+    if (t.kind !== 'income' || !t.offsetOf || t.canceledAt || t.review || (asOf && t.date > asOf)) continue
     m.set(t.offsetOf, (m.get(t.offsetOf) ?? 0) + t.amount)
   }
   return m
+}
+
+/**
+ * 확인함에 넣는 기록인가: 취소되지 않았고, 확인 필요이거나 카테고리 없는 지출. 기간은 보지 않는다.
+ * 처리한 더치페이 입금(카테고리 없는 수입)과 내 계좌 이동은 넣지 않는다.
+ * 커플통장 안에서 쓴 돈은 별도 장부라 카테고리가 없어도 넣지 않는다(확인 필요 표시가 있을 때만 넣는다).
+ */
+export function inInbox(t: Tx, roles: Map<string, AccountRole>): boolean {
+  if (t.canceledAt) return false
+  if (t.review) return true
+  return t.kind === 'expense' && !t.categoryId && !(t.accountId && roles.get(t.accountId) === 'couple')
+}
+
+/** 확인함 기록 전부. 날짜, 같은 날이면 기록 시각 오름차순(오래된 것부터 처리한다). */
+export function inboxItems(txs: Tx[], roles: Map<string, AccountRole>): Tx[] {
+  return txs
+    .filter((t) => inInbox(t, roles))
+    .sort((a, b) => (a.date === b.date ? a.createdAt.localeCompare(b.createdAt) : a.date.localeCompare(b.date)))
 }
 
 /**
