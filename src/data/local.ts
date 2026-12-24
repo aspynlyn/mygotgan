@@ -36,7 +36,7 @@ export class LocalAdapter implements DataAdapter {
   async load() {
     const s = read<Snapshot>(DATA_KEY)
     // 규칙이 생기기 전에 저장된 데이터에는 rules 가 없다.
-    return s && { ...s, rules: s.rules ?? [] }
+    return s && { ...s, rules: s.rules ?? [], accounts: s.accounts ?? [], settlements: s.settlements ?? [] }
   }
   async createHousehold(user: AuthUser, init: NewHousehold) {
     const household: Household = {
@@ -53,6 +53,8 @@ export class LocalAdapter implements DataAdapter {
       budgets: [],
       transactions: [],
       rules: [],
+      accounts: [],
+      settlements: [],
     }
     write(DATA_KEY, snap)
     return { household, memberId }

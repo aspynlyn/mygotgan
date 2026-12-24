@@ -1,24 +1,26 @@
 import { useState } from 'react'
 import { PeriodNav } from '../components/PeriodNav'
 import { AmountInput, Button, Card, Page, cx } from '../components/ui'
-import { budgetByGroup } from '../lib/calc'
+import { budgetByAccount, budgetByGroup } from '../lib/calc'
 import { won } from '../lib/format'
 import { periodByKey, periodOf, shiftKey, today } from '../lib/period'
-import { GROUPS, type GroupKey } from '../lib/types'
+import { GROUP_LABEL, ROLE_LABEL, SAVING_ROLES, type GroupKey } from '../lib/types'
 import { useData, useStore } from '../store'
 
-const SIGN: Record<GroupKey, string> = { income: '', saving: '−', invest: '−', fixed: '−', variable: '−' }
+/** 예산 화면 순서: 들어오는 돈 → 모으는 돈 → 나가는 돈 */
+const ORDER: GroupKey[] = ['income', 'fixed', 'couple', 'living', 'irregular']
 const HINT: Record<GroupKey, string> = {
   income: '들어오는 돈',
-  saving: '모으는 돈',
-  invest: '불리는 돈',
   fixed: '매달 똑같이 나가는 돈',
-  variable: '생활비. "오늘 쓸 돈"은 여기서 계산해요.',
+  couple: '커플통장에 넣는 돈. 내 지출로 쳐요.',
+  living: '생활비. "오늘 쓸 돈"은 여기서 계산해요. 비워 두면 이번 달 생활비 통장에 넣은 돈을 예산으로 써요.',
+  irregular: '가끔 나가는 큰돈. 생활비와 따로 봐요.',
 }
 
 export function Budget() {
-  const { household, categories, budgets, columns, multi } = useData()
+  const { household, categories, budgets, columns, multi, activeAccounts } = useData()
   const setBudget = useStore((s) => s.setBudget)
+  const setAccountBudget = useStore((s) => s.setAccountBudget)
   const copyPrev = useStore((s) => s.copyBudgetFromPrev)
   const currentKey = periodOf(today(), household.startDay).key
   const [key, setKey] = useState(currentKey)
@@ -28,7 +30,17 @@ export function Budget() {
   const amountOf = (categoryId: string, memberId: string) =>
     mine.find((b) => b.categoryId === categoryId && b.memberId === memberId)?.amount ?? 0
   const sum = budgetByGroup(budgets, categories, key)
-  const unassigned = sum.income - sum.saving - sum.invest - sum.fixed - sum.variable
+  const byAcc = budgetByAccount(budgets, key)
+  const savingAccounts = activeAccounts.filter((a) => SAVING_ROLES.includes(a.role))
+  const saving = savingAccounts.reduce((s, a) => s + (byAcc.get(a.id) ?? 0), 0)
+  const accountAmountOf = (accountId: string, memberId: string) =>
+    mine.find((b) => b.accountId === accountId && b.memberId === memberId)?.amount ?? 0
+  const unassigned = sum.income - saving - sum.fixed - sum.couple - sum.living - sum.irregular
+  const summary: { label: string; amount: number; sign: string }[] = [
+    { label: GROUP_LABEL.income, amount: sum.income, sign: '' },
+    { label: '저축·투자', amount: saving, sign: '−' },
+    ...ORDER.filter((k) => k !== 'income').map((k) => ({ label: GROUP_LABEL[k], amount: sum[k], sign: '−' })),
+  ]
   const prevCount = budgets.filter((b) => b.period === shiftKey(key, -1)).length
   // 숨긴 카테고리도 이 달에 예산이 있으면 보여준다.
   const visible = categories
@@ -57,11 +69,11 @@ export function Budget() {
                 : '들어오는 돈보다 많이 잡았어요.'}
         </p>
         <dl className="mt-4 flex flex-col gap-1.5 border-t border-line pt-4 text-[14px]">
-          {GROUPS.map((g) => (
-            <div key={g.key} className="flex justify-between">
-              <dt className="text-sub">{g.label}</dt>
+          {summary.map((r) => (
+            <div key={r.label} className="flex justify-between">
+              <dt className="text-sub">{r.label}</dt>
               <dd className="num font-semibold">
-                {SIGN[g.key]} {won(sum[g.key])}
+                {r.sign} {won(r.amount)}
               </dd>
             </div>
           ))}
@@ -81,15 +93,45 @@ export function Budget() {
         )}
       </Card>
 
-      {GROUPS.map((g) => {
-        const list = visible.filter((c) => c.groupKey === g.key)
+      {ORDER.map((gk, i) => {
+        const list = visible.filter((c) => c.groupKey === gk)
         return (
-          <Card key={g.key}>
+          <div key={gk} className="contents">
+          {i === 1 && (
+            <Card>
+              <div className="flex items-baseline justify-between">
+                <h2 className="text-[17px] font-bold">저축·투자</h2>
+                <span className="num text-[15px] font-bold">{won(saving)}</span>
+              </div>
+              <p className="mt-0.5 text-[13px] text-sub">비상금·적금·투자 계좌로 옮길 돈</p>
+              <ul className="mt-2 flex flex-col gap-2">
+                {savingAccounts.map((a) => (
+                  <li key={a.id} className="flex items-center gap-2">
+                    <span className={cx('shrink-0 truncate text-[15px] font-medium', multi ? 'w-[60px]' : 'flex-1')}>
+                      {a.name}
+                      <span className="ml-1 text-[12px] text-sub">{ROLE_LABEL[a.role]}</span>
+                    </span>
+                    {columns.map((m) => (
+                      <BudgetCell
+                        key={m.id + key}
+                        label={multi ? `${a.name} ${m.name} 예산` : `${a.name} 예산`}
+                        value={accountAmountOf(a.id, m.id)}
+                        onCommit={(n) => setAccountBudget(key, a.id, m.id, n)}
+                        compact={multi}
+                      />
+                    ))}
+                  </li>
+                ))}
+              </ul>
+              {!savingAccounts.length && <p className="mt-3 text-[14px] text-sub">설정 → 내 계좌에서 비상금·적금·투자 계좌를 추가해 주세요.</p>}
+            </Card>
+          )}
+          <Card>
             <div className="flex items-baseline justify-between">
-              <h2 className="text-[17px] font-bold">{g.label}</h2>
-              <span className="num text-[15px] font-bold">{won(sum[g.key])}</span>
+              <h2 className="text-[17px] font-bold">{GROUP_LABEL[gk]}</h2>
+              <span className="num text-[15px] font-bold">{won(sum[gk])}</span>
             </div>
-            <p className="mt-0.5 text-[13px] text-sub">{HINT[g.key]}</p>
+            <p className="mt-0.5 text-[13px] text-sub">{HINT[gk]}</p>
 
             {multi && (
               <div className="mt-3 flex items-center gap-2 text-[12px] font-semibold text-sub">
@@ -119,6 +161,7 @@ export function Budget() {
             </ul>
             {!list.length && <p className="mt-3 text-[14px] text-sub">설정에서 카테고리를 추가해 주세요.</p>}
           </Card>
+          </div>
         )
       })}
     </Page>

@@ -1,12 +1,19 @@
 import { create } from 'zustand'
 import { db } from './data'
-import { DEFAULT_APP_NAME, DEFAULT_START_DAY, seed } from './lib/defaults'
+import { DEFAULT_APP_NAME, DEFAULT_START_DAY, newAccount, PRESET_ACCOUNTS, seedCategories } from './lib/defaults'
 import { matchRule } from '../supabase/functions/_shared/rules'
 import { uid } from './lib/format'
-import { periodOf, shiftKey, today } from './lib/period'
-import type { AuthUser, Budget, Category, GroupKey, Household, Member, Rule, Snapshot, TableName, Tables, Tx } from './lib/types'
+import { shiftKey } from './lib/period'
+import type { Account, AccountRole, AuthUser, Budget, Category, GroupKey, Household, Member, Rule, Snapshot, TableName, Tables, Tx } from './lib/types'
 
 type Status = 'loading' | 'signedOut' | 'ready'
+
+/** 손으로 적거나 고칠 때 화면이 넘기는 값 */
+export type TxInput = Pick<Tx, 'amount' | 'date' | 'categoryId' | 'memberId' | 'payMethod' | 'payMemberId' | 'memo' | 'excluded'> &
+  Partial<Pick<Tx, 'kind' | 'accountId' | 'toAccountId' | 'review' | 'canceledAt'>> & { id?: string }
+
+/** 규칙이 하는 일 */
+export type RuleTarget = { action: 'category'; categoryId: string } | { action: 'transfer'; toAccountId: string } | { action: 'ignore' }
 
 interface State extends Partial<Snapshot> {
   status: Status
@@ -21,9 +28,10 @@ interface State extends Partial<Snapshot> {
   clearNotice(): void
 
   updateHousehold(patch: Partial<Pick<Household, 'appName' | 'startDay'>>): void
-  saveTx(tx: Omit<Tx, 'id' | 'householdId' | 'createdAt' | 'source' | 'raw'> & { id?: string }): void
+  saveTx(tx: TxInput): void
   deleteTx(id: string): void
   setBudget(period: string, categoryId: string, memberId: string, amount: number): void
+  setAccountBudget(period: string, accountId: string, memberId: string, amount: number): void
   copyBudgetFromPrev(period: string): number
   addMember(name: string): void
   renameMember(id: string, name: string): void
@@ -31,9 +39,13 @@ interface State extends Partial<Snapshot> {
   addCategory(groupKey: GroupKey, name: string): void
   updateCategory(id: string, patch: Partial<Pick<Category, 'name' | 'archived'>>): void
   removeCategory(id: string): void
-  /** 규칙을 만들거나(같은 키워드면 카테고리만 바꿈) 미분류 기록 중 맞는 것에 바로 적용한다. 적용한 기록 수를 돌려준다. */
-  saveRule(keyword: string, categoryId: string): number
+  /** 규칙을 만들거나(같은 키워드면 하는 일만 바꿈) 아직 분류 안 된 기록 중 맞는 것에 바로 적용한다. 적용한 기록 수를 돌려준다. */
+  saveRule(keyword: string, target: RuleTarget): number
   removeRule(id: string): void
+  addAccount(a: { name: string; role: AccountRole; bank: string; matchText?: string }): void
+  addPresetAccounts(): void
+  updateAccount(id: string, patch: Partial<Pick<Account, 'name' | 'role' | 'bank' | 'matchText' | 'balance' | 'balanceAt' | 'archived'>>): void
+  removeAccount(id: string): void
 }
 
 export const useStore = create<State>((set, get) => {
@@ -61,14 +73,12 @@ export const useStore = create<State>((set, get) => {
     let snap = await db.load(user)
     if (!snap) {
       // 첫 로그인: 가계부, 본인 구성원, 임시 카테고리와 예산을 만든다.
-      const { household, memberId } = await db.createHousehold(user, {
+      const { household } = await db.createHousehold(user, {
         appName: DEFAULT_APP_NAME,
         startDay: DEFAULT_START_DAY,
         memberName: user.name,
       })
-      const s = seed(household.id, memberId, periodOf(today(), household.startDay).key)
-      await db.upsert('categories', s.categories)
-      await db.upsert('budgets', s.budgets)
+      await db.upsert('categories', seedCategories(household.id))
       snap = await db.load(user)
       if (!snap) throw new Error('가계부를 만들지 못했어요.')
     }
@@ -116,7 +126,15 @@ export const useStore = create<State>((set, get) => {
     saveTx(input) {
       const s = get()
       const prev = input.id ? s.transactions!.find((t) => t.id === input.id) : undefined
+      const living = s.accounts!.find((a) => a.role === 'living' && !a.archived)
       const tx: Tx = {
+        kind: 'expense',
+        accountId: living?.id ?? null,
+        toAccountId: null,
+        merchant: '',
+        canceledAt: null,
+        offsetOf: null,
+        review: false,
         source: 'manual',
         raw: null,
         createdAt: new Date().toISOString(),
@@ -137,14 +155,25 @@ export const useStore = create<State>((set, get) => {
         return
       }
       if (cur?.amount === amount) return
-      put('budgets', [{ id: cur?.id ?? uid(), householdId: s.household!.id, period, categoryId, memberId, amount }])
+      put('budgets', [{ id: cur?.id ?? uid(), householdId: s.household!.id, period, categoryId, accountId: null, memberId, amount }])
+    },
+    setAccountBudget(period, accountId, memberId, amount) {
+      const s = get()
+      const cur = s.budgets!.find((b) => b.period === period && b.accountId === accountId && b.memberId === memberId)
+      if (amount <= 0) {
+        if (cur) del('budgets', [cur.id])
+        return
+      }
+      if (cur?.amount === amount) return
+      put('budgets', [{ id: cur?.id ?? uid(), householdId: s.household!.id, period, categoryId: null, accountId, memberId, amount }])
     },
     copyBudgetFromPrev(period) {
       const s = get()
       const prev = s.budgets!.filter((b) => b.period === shiftKey(period, -1))
-      const has = new Set(s.budgets!.filter((b) => b.period === period).map((b) => b.categoryId + b.memberId))
+      const keyOf = (b: Budget) => `${b.categoryId ?? ''}|${b.accountId ?? ''}|${b.memberId}`
+      const has = new Set(s.budgets!.filter((b) => b.period === period).map(keyOf))
       const rows: Budget[] = prev
-        .filter((b) => !has.has(b.categoryId + b.memberId))
+        .filter((b) => !has.has(keyOf(b)))
         .map((b) => ({ ...b, id: uid(), period }))
       if (rows.length) put('budgets', rows)
       return rows.length
@@ -210,29 +239,84 @@ export const useStore = create<State>((set, get) => {
     },
     removeCategory(id) {
       const s = get()
-      const used = s.transactions!.some((t) => t.categoryId === id) || s.budgets!.some((b) => b.categoryId === id)
+      const used = s.transactions!.some((t) => t.categoryId === id) || s.budgets!.some((b) => b.categoryId === id) || s.rules!.some((r) => r.categoryId === id)
       // 쓰인 적이 있으면 숨기기만 한다(지난 기록이 깨지지 않게).
       if (used) get().updateCategory(id, { archived: true })
       else del('categories', [id])
     },
 
-    saveRule(keyword, categoryId) {
+    saveRule(keyword, target) {
       const s = get()
       const k = keyword.trim()
       if (!k) return 0
       const cur = s.rules!.find((r) => r.keyword === k)
-      const rule: Rule = cur
-        ? { ...cur, categoryId }
-        : { id: uid(), householdId: s.household!.id, keyword: k, categoryId, createdAt: new Date().toISOString() }
+      const rule: Rule = {
+        id: cur?.id ?? uid(),
+        householdId: s.household!.id,
+        keyword: k,
+        action: target.action,
+        categoryId: target.action === 'category' ? target.categoryId : null,
+        toAccountId: target.action === 'transfer' ? target.toAccountId : null,
+        createdAt: cur?.createdAt ?? new Date().toISOString(),
+      }
       put('rules', [rule])
       const rules = [...s.rules!.filter((r) => r.id !== rule.id), rule]
-      const fixed = s.transactions!.filter((t) => !t.categoryId && matchRule(t.memo, rules)?.id === rule.id).map((t) => ({ ...t, categoryId }))
+      // 아직 분류 안 된 지출(카테고리 없음)에만 적용한다. 손으로 고친 기록은 건드리지 않는다.
+      const pending = s.transactions!.filter((t) => t.kind === 'expense' && !t.categoryId && matchRule(t.merchant || t.memo, rules)?.id === rule.id)
+      const fixed = pending.flatMap((t): Tx[] => {
+        if (target.action === 'category') return [{ ...t, categoryId: target.categoryId, review: false }]
+        if (target.action === 'transfer') return [applyTransfer(t, target.toAccountId, s.accounts!, s.categories!)]
+        return []
+      })
       if (fixed.length) put('transactions', fixed)
-      return fixed.length
+      if (target.action === 'ignore' && pending.length) del('transactions', pending.map((t) => t.id))
+      return pending.length
     },
     removeRule: (id) => del('rules', [id]),
+
+    addAccount(a) {
+      const s = get()
+      put('accounts', [newAccount(s.household!.id, myMemberId(s), a, Math.max(-1, ...s.accounts!.map((x) => x.sort)) + 1)])
+    },
+    addPresetAccounts() {
+      const s = get()
+      const base = Math.max(-1, ...s.accounts!.map((x) => x.sort)) + 1
+      const have = new Set(s.accounts!.filter((a) => !a.archived).map((a) => a.role))
+      const rows = PRESET_ACCOUNTS.filter((p) => !have.has(p.role)).map((p, i) => newAccount(s.household!.id, myMemberId(s), p, base + i))
+      if (rows.length) put('accounts', rows)
+    },
+    updateAccount(id, patch) {
+      const a = get().accounts!.find((x) => x.id === id)
+      if (a) put('accounts', [{ ...a, ...patch }])
+    },
+    removeAccount(id) {
+      const s = get()
+      const used = s.transactions!.some((t) => t.accountId === id || t.toAccountId === id) || s.budgets!.some((b) => b.accountId === id)
+      // 쓰인 적이 있으면 숨기기만 한다(지난 기록이 깨지지 않게).
+      if (used) get().updateAccount(id, { archived: true })
+      else del('accounts', [id])
+    },
   }
 })
+
+/** 로그인한 본인의 구성원 id */
+function myMemberId(s: State): string {
+  const people = s.members!.filter((m) => m.kind === 'person')
+  return (people.find((m) => m.userId === s.user?.id) ?? people[0]).id
+}
+
+/**
+ * 지출로 들어온 기록을 "내 계좌로 이동"으로 바꾼다.
+ * 커플통장으로 보낸 돈은 넣는 순간 내 지출이라 커플 카테고리 지출로 남기고 받는 곳만 적는다.
+ */
+export function applyTransfer(t: Tx, toAccountId: string, accounts: Account[], categories: Category[]): Tx {
+  const to = accounts.find((a) => a.id === toAccountId)
+  if (to?.role === 'couple') {
+    const couple = categories.find((c) => c.groupKey === 'couple' && !c.archived)
+    return { ...t, kind: 'expense', toAccountId, categoryId: couple?.id ?? t.categoryId, review: false }
+  }
+  return { ...t, kind: 'transfer', toAccountId, categoryId: null, review: false }
+}
 
 /** 준비가 끝난 뒤(status === 'ready')의 화면에서 쓰는 선택자 모음 */
 export function useData() {
@@ -242,6 +326,7 @@ export function useData() {
   const budgets = useStore((s) => s.budgets!)
   const transactions = useStore((s) => s.transactions!)
   const rules = useStore((s) => s.rules!)
+  const accounts = useStore((s) => s.accounts!)
   const user = useStore((s) => s.user!)
   const people = members.filter((m) => m.kind === 'person').sort((a, b) => a.sort - b.sort)
   /** 사람이 2명 이상일 때만 "누가", "누구 카드", 공동 열, 사람별 합계를 보여준다. */
@@ -250,5 +335,6 @@ export function useData() {
   /** 예산 열과 "누가" 선택지: 사람들 + 공동 */
   const columns = multi ? [...people, ...members.filter((m) => m.kind === 'shared')] : [me]
   const activeCategories = categories.filter((c) => !c.archived).sort((a, b) => a.sort - b.sort)
-  return { household, members, people, columns, multi, me, categories, activeCategories, budgets, transactions, rules }
+    const activeAccounts = accounts.filter((a) => !a.archived).sort((a, b) => a.sort - b.sort)
+  return { household, members, people, columns, multi, me, categories, activeCategories, budgets, transactions, rules, accounts, activeAccounts }
 }

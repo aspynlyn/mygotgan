@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { today } from '../lib/period'
-import { GROUPS, PAY_LABEL, type GroupKey, type PayMethod, type Tx } from '../lib/types'
+import { GROUPS, PAY_LABEL, ROLE_LABEL, SPEND_GROUPS, type GroupKey, type PayMethod, type Tx } from '../lib/types'
 import { useData, useStore } from '../store'
 import { AmountInput, Button, Chip, Field, Sheet, TextInput, Toggle } from './ui'
 
@@ -8,14 +8,15 @@ export type TxDraft = { tx?: Tx; date?: string }
 
 /** 소비 기록 입력/수정 시트 */
 export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: () => void }) {
-  const { categories, columns, people, multi, me } = useData()
+  const { categories, columns, people, multi, me, activeAccounts, accounts } = useData()
   const saveTx = useStore((s) => s.saveTx)
   const deleteTx = useStore((s) => s.deleteTx)
   const saveRule = useStore((s) => s.saveRule)
 
   const [amount, setAmount] = useState(0)
   const [date, setDate] = useState(today())
-  const [groupKey, setGroupKey] = useState<GroupKey>('variable')
+  const [groupKey, setGroupKey] = useState<GroupKey>('living')
+  const [accountId, setAccountId] = useState<string | null>(null)
   const [categoryId, setCategoryId] = useState<string | null>(null)
   const [memberId, setMemberId] = useState(me.id)
   const [payMethod, setPayMethod] = useState<PayMethod>('card')
@@ -30,7 +31,8 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
     const t = draft.tx
     setAmount(t?.amount ?? 0)
     setDate(t?.date ?? draft.date ?? today())
-    setGroupKey(categories.find((c) => c.id === t?.categoryId)?.groupKey ?? 'variable')
+    setGroupKey(categories.find((c) => c.id === t?.categoryId)?.groupKey ?? 'living')
+    setAccountId(t ? t.accountId : (activeAccounts.find((a) => a.role === 'living')?.id ?? null))
     setCategoryId(t?.categoryId ?? null)
     setMemberId(t?.memberId ?? me.id)
     setPayMethod(t?.payMethod ?? 'card')
@@ -45,10 +47,12 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
   const options = categories
     .filter((c) => c.groupKey === groupKey && (!c.archived || c.id === editing?.categoryId))
     .sort((a, b) => a.sort - b.sort)
-  const isSpend = groupKey === 'fixed' || groupKey === 'variable'
-  const canSave = amount > 0 && !!categoryId && !!date
-  // 미분류 기록에 처음 카테고리를 붙일 때, 같은 메모가 다음에 오면 자동으로 분류할지 묻는다.
-  const canLearn = !!editing && !editing.categoryId && !!memo.trim()
+  const isTransfer = editing?.kind === 'transfer'
+  const isSpend = SPEND_GROUPS.includes(groupKey)
+  const canSave = amount > 0 && !!date && (isTransfer || !!categoryId)
+  // 알림으로 들어온 기록에 처음 카테고리를 붙일 때, 같은 가게면 다음부터 자동으로 분류할지 묻는다.
+  const canLearn = !!editing && !isTransfer && !editing.categoryId && !!editing.merchant
+  const accName = (id: string | null) => accounts.find((a) => a.id === id)?.name ?? '계좌 없음'
 
   const save = () => {
     if (!canSave) return
@@ -56,7 +60,10 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
       id: editing?.id,
       amount,
       date,
-      categoryId,
+      kind: isTransfer ? 'transfer' : groupKey === 'income' ? 'income' : 'expense',
+      accountId,
+      review: false,
+      categoryId: isTransfer ? null : categoryId,
       // 혼자 쓸 때는 화면에 묻지 않고 본인으로 채운다.
       memberId: multi ? memberId : (editing?.memberId ?? me.id),
       payMethod,
@@ -64,7 +71,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
       memo: memo.trim(),
       excluded: isSpend && excluded,
     })
-    if (canLearn && learn && categoryId) saveRule(memo.trim(), categoryId)
+    if (canLearn && learn && categoryId) saveRule(editing!.merchant, { action: 'category', categoryId })
     onClose()
   }
 
@@ -87,35 +94,57 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
           <TextInput type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </Field>
 
-        <div>
-          <span className="mb-2 block text-[13px] font-medium text-sub">구분</span>
-          <div className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-1">
-            {[...GROUPS].reverse().map((g) => (
-              <Chip
-                key={g.key}
-                on={g.key === groupKey}
-                onClick={() => {
-                  setGroupKey(g.key)
-                  setCategoryId(null)
-                }}
-              >
-                {g.label}
-              </Chip>
-            ))}
+        {editing?.merchant && (
+          <div className="flex items-baseline justify-between gap-3 rounded-field bg-fill px-4 py-3">
+            <span className="text-[13px] font-medium text-sub">가게</span>
+            <span className="min-w-0 truncate text-[15px] font-semibold">{editing.merchant}</span>
           </div>
-        </div>
+        )}
+        {editing?.canceledAt && (
+          <p className="rounded-field bg-danger-soft px-4 py-3 text-[14px] font-semibold text-danger">결제가 취소된 기록이에요. 합계에 넣지 않아요.</p>
+        )}
 
-        <div>
-          <span className="mb-2 block text-[13px] font-medium text-sub">종류</span>
-          <div className="flex flex-wrap gap-2">
-            {options.map((c) => (
-              <Chip key={c.id} on={c.id === categoryId} onClick={() => setCategoryId(c.id)}>
-                {c.name}
-              </Chip>
-            ))}
-            {!options.length && <p className="text-[14px] text-sub">설정에서 카테고리를 추가해 주세요.</p>}
+        {isTransfer ? (
+          <div className="rounded-field bg-fill px-4 py-3">
+            <div className="text-[13px] font-medium text-sub">내 계좌끼리 옮긴 돈</div>
+            <div className="mt-0.5 text-[15px] font-semibold">
+              {accName(editing!.accountId)} → {accName(editing!.toAccountId)}
+            </div>
+            <div className="mt-1 text-[13px] text-sub">지출이 아니라서 쓴 돈에 넣지 않아요.</div>
           </div>
-        </div>
+        ) : (
+          <>
+          <div>
+            <span className="mb-2 block text-[13px] font-medium text-sub">구분</span>
+            <div className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-1">
+              {GROUPS.map((g) => (
+                <Chip
+                  key={g.key}
+                  on={g.key === groupKey}
+                  onClick={() => {
+                    setGroupKey(g.key)
+                    setCategoryId(null)
+                  }}
+                >
+                  {g.label}
+                </Chip>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <span className="mb-2 block text-[13px] font-medium text-sub">종류</span>
+            <div className="flex flex-wrap gap-2">
+              {options.map((c) => (
+                <Chip key={c.id} on={c.id === categoryId} onClick={() => setCategoryId(c.id)}>
+                  {c.name}
+                </Chip>
+              ))}
+              {!options.length && <p className="text-[14px] text-sub">설정에서 카테고리를 추가해 주세요.</p>}
+            </div>
+          </div>
+          </>
+        )}
 
         {multi && (
           <div>
@@ -124,6 +153,20 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
               {columns.map((m) => (
                 <Chip key={m.id} on={m.id === memberId} onClick={() => setMemberId(m.id)}>
                   {m.name}
+                </Chip>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activeAccounts.length > 0 && !isTransfer && (
+          <div>
+            <span className="mb-2 block text-[13px] font-medium text-sub">{groupKey === 'income' ? '들어온 계좌' : '나간 계좌'}</span>
+            <div className="flex flex-wrap gap-2">
+              {activeAccounts.map((a) => (
+                <Chip key={a.id} on={a.id === accountId} onClick={() => setAccountId(a.id)}>
+                  {a.name}
+                  <span className="ml-1 text-[12px] opacity-60">{ROLE_LABEL[a.role]}</span>
                 </Chip>
               ))}
             </div>
@@ -154,14 +197,14 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
         </div>
 
         <Field label="메모">
-          <TextInput value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="어디서, 무엇을" maxLength={60} />
+          <TextInput value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="나만 보는 메모" maxLength={60} />
         </Field>
 
         {canLearn && (
           <div className="flex items-center justify-between gap-4 rounded-field bg-fill px-4 py-3">
             <div className="min-w-0">
               <div className="text-[15px] font-semibold">다음부터 자동으로 분류</div>
-              <div className="text-[13px] text-sub">메모에 ‘{memo.trim()}’이(가) 들어가면 이 카테고리로 넣어요.</div>
+              <div className="text-[13px] text-sub">‘{editing!.merchant}’에서 결제하면 다음부터 이 카테고리로 넣어요.</div>
             </div>
             <Toggle on={learn} onChange={setLearn} label="다음부터 자동으로 분류" />
           </div>
