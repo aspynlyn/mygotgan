@@ -1,16 +1,23 @@
-// 단축어가 보낸 알림을 받아 inbox 에 저장하고, 읽을 수 있는 지출은 소비 기록으로 만든다.
+// 단축어가 보낸 알림을 받아 inbox 에 저장하고, 계좌와 종류를 가려 거래로 기록한다.
 // 요청: POST, 헤더 Authorization: Bearer <수집 키>, 본문 JSON {"text": "..."} 또는 글 그대로.
 import { createClient } from 'jsr:@supabase/supabase-js@2'
+import { periodOf } from '../../../src/lib/period.ts'
+import type { Account, Budget, Category, Tx } from '../../../src/lib/types.ts'
+import { resolveAccount } from '../_shared/accounts.ts'
+import { normalizeMerchant } from '../_shared/merchant.ts'
+import { paymentNotice } from '../_shared/notice.ts'
 import { parseNotification } from '../_shared/parse.ts'
 import { matchRule } from '../_shared/rules.ts'
-import { paymentNotice } from '../_shared/notice.ts'
-import { periodOf } from '../../../src/lib/period.ts'
 
 const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
 const DUP_WINDOW_MS = 2 * 60 * 1000
+/** 내 계좌 이동의 반대편 알림(예: 농협 출금 뒤 토스 입금)을 같은 건으로 보는 시간 */
+const MERGE_WINDOW_MS = 30 * 60 * 1000
 
-const json = (status: number, body: Record<string, unknown>) =>
+type Row = Record<string, unknown>
+const json = (status: number, body: Row) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
+const won = (n: number) => `${n.toLocaleString('ko-KR')}원`
 
 async function sha256(s: string) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))
@@ -18,7 +25,7 @@ async function sha256(s: string) {
 }
 
 /** 한국 날짜 'YYYY-MM-DD' */
-const kstToday = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10)
+const kstDate = (ms = Date.now()) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10)
 
 async function readText(req: Request): Promise<string> {
   const raw = await req.text()
@@ -30,6 +37,60 @@ async function readText(req: Request): Promise<string> {
   }
   return raw
 }
+
+const toAccount = (r: Row): Account => ({
+  id: r.id as string,
+  householdId: r.household_id as string,
+  memberId: r.member_id as string,
+  name: r.name as string,
+  role: r.role as Account['role'],
+  bank: r.bank as string,
+  matchText: r.match_text as string,
+  balance: r.balance === null ? null : Number(r.balance),
+  balanceAt: r.balance_at as string | null,
+  sort: r.sort as number,
+  archived: r.archived as boolean,
+  createdAt: r.created_at as string,
+})
+const toTx = (r: Row): Tx => ({
+  id: r.id as string,
+  householdId: r.household_id as string,
+  date: r.date as string,
+  kind: r.kind as Tx['kind'],
+  accountId: r.account_id as string | null,
+  toAccountId: r.to_account_id as string | null,
+  categoryId: r.category_id as string | null,
+  amount: Number(r.amount),
+  merchant: r.merchant as string,
+  canceledAt: r.canceled_at as string | null,
+  offsetOf: r.offset_of as string | null,
+  review: r.review as boolean,
+  memberId: r.member_id as string,
+  payMethod: r.pay_method as Tx['payMethod'],
+  payMemberId: r.pay_member_id as string | null,
+  memo: r.memo as string,
+  source: r.source as string,
+  raw: r.raw as string | null,
+  excluded: r.excluded as boolean,
+  createdAt: r.created_at as string,
+})
+const toCategory = (r: Row): Category => ({
+  id: r.id as string,
+  householdId: r.household_id as string,
+  groupKey: r.group_key as Category['groupKey'],
+  name: r.name as string,
+  sort: r.sort as number,
+  archived: r.archived as boolean,
+})
+const toBudget = (r: Row): Budget => ({
+  id: r.id as string,
+  householdId: r.household_id as string,
+  period: r.period as string,
+  categoryId: r.category_id as string | null,
+  accountId: r.account_id as string | null,
+  memberId: r.member_id as string,
+  amount: Number(r.amount),
+})
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return json(405, { error: 'POST only' })
@@ -43,108 +104,196 @@ Deno.serve(async (req) => {
     .maybeSingle()
   if (keyErr) return json(500, { error: keyErr.message })
   if (!key) return json(401, { error: 'invalid token' })
+  const hid = key.household_id as string
 
   const text = (await readText(req)).trim()
   if (!text) return json(400, { error: 'empty text' })
 
   await sb.from('collect_tokens').update({ last_used_at: new Date().toISOString() }).eq('id', key.id)
 
-  const since = new Date(Date.now() - DUP_WINDOW_MS).toISOString()
-  const { data: dup, error: dupErr } = await sb
-    .from('inbox')
-    .select('id')
-    .eq('household_id', key.household_id)
-    .eq('text', text)
-    .gte('received_at', since)
-    .limit(1)
-  if (dupErr) return json(500, { error: dupErr.message })
-
-  const base = { household_id: key.household_id, member_id: key.member_id, text }
-  if (dup?.length) {
-    await sb.from('inbox').insert({ ...base, status: 'duplicate' })
-    return json(200, { status: 'duplicate' })
+  const inbox = async (status: string, transactionId: string | null = null) => {
+    const { error } = await sb.from('inbox').insert({ household_id: hid, member_id: key.member_id, text, status, transaction_id: transactionId })
+    if (error) throw error
   }
 
-  const parsed = parseNotification(text, kstToday())
-  if (parsed.kind !== 'spend') {
-    const status = parsed.kind === 'deposit' ? 'deposit' : parsed.kind
-    const { error } = await sb.from('inbox').insert({ ...base, status })
-    if (error) return json(500, { error: error.message })
-    return json(200, { status })
-  }
-
-  // 자동 분류 규칙이 맞으면 카테고리를 붙이고, 없으면 미분류로 둔다.
-  const { data: rules, error: rulesErr } = await sb.from('rules').select('keyword, category_id').eq('household_id', key.household_id)
-  if (rulesErr) return json(500, { error: rulesErr.message })
-  const rule = matchRule(parsed.memo, (rules ?? []).map((r) => ({ keyword: r.keyword as string, categoryId: r.category_id as string })))
-
-  const { data: tx, error: txErr } = await sb
-    .from('transactions')
-    .insert({
-      household_id: key.household_id,
-      date: parsed.date,
-      category_id: rule?.categoryId ?? null,
-      amount: parsed.amount,
-      member_id: key.member_id,
-      pay_method: parsed.payMethod,
-      memo: parsed.memo,
-      source: 'notification',
-      raw: text,
-      excluded: false,
-    })
-    .select('id')
-    .single()
-  if (txErr) {
-    await sb.from('inbox').insert({ ...base, status: 'unparsed' })
-    return json(500, { error: txErr.message })
-  }
-  const { error } = await sb.from('inbox').insert({ ...base, status: 'recorded', transaction_id: tx.id })
-  if (error) return json(500, { error: error.message })
-
-  const categoryId = rule?.categoryId ?? null
-  let message: string
   try {
-    message = await buildNotice(key.household_id, { amount: parsed.amount, memo: parsed.memo, categoryId, date: parsed.date })
+    const since = new Date(Date.now() - DUP_WINDOW_MS).toISOString()
+    const { data: dup, error: dupErr } = await sb.from('inbox').select('id').eq('household_id', hid).eq('text', text).gte('received_at', since).limit(1)
+    if (dupErr) throw dupErr
+    if (dup?.length) {
+      await inbox('duplicate')
+      return json(200, { status: 'duplicate' })
+    }
+
+    const today = kstDate()
+    const parsed = parseNotification(text, today)
+    if (parsed.kind === 'ignored' || parsed.kind === 'unparsed') {
+      await inbox(parsed.kind)
+      return json(200, { status: parsed.kind })
+    }
+
+    const [accRes, catRes, ruleRes] = await Promise.all([
+      sb.from('accounts').select('*').eq('household_id', hid),
+      sb.from('categories').select('*').eq('household_id', hid),
+      sb.from('rules').select('keyword, action, category_id, to_account_id').eq('household_id', hid),
+    ])
+    for (const r of [accRes, catRes, ruleRes]) if (r.error) throw r.error
+    const accounts = (accRes.data ?? []).map(toAccount)
+    const categories = (catRes.data ?? []).map(toCategory)
+    const rules = (ruleRes.data ?? []).map((r) => ({
+      keyword: r.keyword as string,
+      action: r.action as 'category' | 'transfer' | 'ignore',
+      categoryId: r.category_id as string | null,
+      toAccountId: r.to_account_id as string | null,
+    }))
+
+    const account = resolveAccount(accounts, parsed.bank, text, parsed.kind === 'card' ? 'living' : parsed.bank === '농협' ? 'salary' : 'living')
+    if (account && parsed.balance !== null) {
+      await sb.from('accounts').update({ balance: parsed.balance, balance_at: new Date().toISOString() }).eq('id', account.id)
+    }
+
+    // 카드 결제 취소: 같은 계좌·금액·가게로 31일 안에 알림 기록한 결제에 취소 표시
+    if (parsed.kind === 'card' && parsed.cancel) {
+      const merchant = normalizeMerchant(parsed.merchant)
+      let q = sb
+        .from('transactions')
+        .select('id')
+        .eq('household_id', hid)
+        .eq('source', 'notification')
+        .eq('kind', 'expense')
+        .eq('amount', parsed.amount)
+        .eq('merchant', merchant)
+        .is('canceled_at', null)
+        .gte('date', kstDate(Date.now() - 31 * 86400 * 1000))
+        .order('created_at', { ascending: false })
+        .limit(1)
+      if (account) q = q.eq('account_id', account.id)
+      const { data: hit, error } = await q
+      if (error) throw error
+      if (!hit?.length) {
+        await inbox('unparsed')
+        return json(200, { status: 'unparsed', message: `${won(parsed.amount)}(${merchant}) 취소 알림을 받았는데 취소할 결제를 못 찾았어요.` })
+      }
+      const { error: upErr } = await sb.from('transactions').update({ canceled_at: new Date().toISOString() }).eq('id', hit[0].id)
+      if (upErr) throw upErr
+      await inbox('canceled', hit[0].id as string)
+      return json(200, { status: 'canceled', message: `${won(parsed.amount)}(${merchant}) 결제가 취소돼서 합계에서 뺐어요.` })
+    }
+
+    // 입금: 같은 금액의 내 계좌 이동 반대편이면 합친다. 월급·더치페이 처리는 확인함에서 한다(입금 기록은 아직 만들지 않음).
+    if (parsed.kind === 'bank' && parsed.direction === 'in') {
+      const rule = matchRule(parsed.counterparty, rules)
+      if (rule?.action === 'ignore') {
+        await inbox('ignored')
+        return json(200, { status: 'ignored' })
+      }
+      if (rule?.action === 'category' && rule.categoryId && categories.find((c) => c.id === rule.categoryId)?.groupKey === 'income') {
+        const tx = await insertTx({
+          kind: 'income', account_id: account?.id ?? null, category_id: rule.categoryId, amount: parsed.amount, date: parsed.date,
+          merchant: normalizeMerchant(parsed.counterparty), pay_method: 'transfer',
+        })
+        await inbox('recorded', tx.id)
+        return json(200, { status: 'recorded', message: `수입 ${won(parsed.amount)} 기록했어요.` })
+      }
+      if (account) {
+        const { data: pair, error } = await sb
+          .from('transactions')
+          .select('id')
+          .eq('household_id', hid)
+          .eq('kind', 'transfer')
+          .eq('to_account_id', account.id)
+          .eq('amount', parsed.amount)
+          .gte('created_at', new Date(Date.now() - MERGE_WINDOW_MS).toISOString())
+          .limit(1)
+        if (error) throw error
+        if (pair?.length) {
+          await inbox('merged', pair[0].id as string)
+          return json(200, { status: 'merged' })
+        }
+      }
+      await inbox('deposit')
+      return json(200, { status: 'deposit' })
+    }
+
+    // 여기부터 돈이 나간 알림: 카드 결제 또는 계좌 출금
+    const counterparty = parsed.kind === 'card' ? parsed.merchant : parsed.counterparty
+    const merchant = normalizeMerchant(counterparty)
+    const rule = matchRule(merchant, rules) ?? matchRule(counterparty, rules)
+    if (rule?.action === 'ignore') {
+      await inbox('ignored')
+      return json(200, { status: 'ignored' })
+    }
+
+    const row: Row = {
+      kind: 'expense',
+      account_id: account?.id ?? null,
+      category_id: null,
+      amount: parsed.amount,
+      date: parsed.date,
+      merchant,
+      pay_method: parsed.kind === 'card' ? 'card' : 'transfer',
+      review: false,
+    }
+    const to = rule?.action === 'transfer' ? accounts.find((a) => a.id === rule.toAccountId) : undefined
+    if (to) {
+      // 커플통장으로 보낸 돈은 넣는 순간 내 지출(커플 카테고리), 그 밖의 내 계좌로 보낸 돈은 이동
+      row.to_account_id = to.id
+      if (to.role === 'couple') row.category_id = categories.find((c) => c.groupKey === 'couple' && !c.archived)?.id ?? null
+      else row.kind = 'transfer'
+    } else if (rule?.action === 'category') {
+      row.category_id = rule.categoryId
+    } else if (parsed.kind === 'bank') {
+      // 처음 보는 받는 곳으로 나간 계좌 출금은 지출인지 내 계좌 이동인지 사람이 골라야 한다
+      row.review = true
+    }
+
+    const tx = await insertTx(row)
+    await inbox(row.review ? 'review' : 'recorded', tx.id)
+
+    let message: string
+    try {
+      message = await buildNotice(hid, tx, accounts, categories)
+    } catch (e) {
+      // 알림 문장을 못 만들어도 기록은 이미 됐으니 짧은 문장으로 대신한다.
+      console.error(e)
+      message = `${won(parsed.amount)} 기록했어요.`
+    }
+    return json(200, { status: row.review ? 'review' : 'recorded', kind: tx.kind, amount: tx.amount, merchant, categorized: !!tx.categoryId, message })
   } catch (e) {
-    // 알림 문장을 못 만들어도 기록은 이미 됐으니 짧은 문장으로 대신한다.
     console.error(e)
-    message = `${parsed.amount.toLocaleString('ko-KR')}원 기록했어요.`
+    return json(500, { error: e instanceof Error ? e.message : String(e) })
   }
-  return json(200, { status: 'recorded', amount: parsed.amount, memo: parsed.memo, categorized: !!rule, message })
+
+  async function insertTx(r: Row): Promise<Tx> {
+    const { data, error } = await sb
+      .from('transactions')
+      .insert({ household_id: hid, member_id: key!.member_id, source: 'notification', raw: text, memo: '', excluded: false, ...r })
+      .select('*')
+      .single()
+    if (error) throw error
+    return toTx(data)
+  }
 })
 
 /** 단축어가 띄울 결제 직후 알림 한 줄. 앱 홈과 같은 "오늘 쓸 돈" 계산을 쓴다. */
-async function buildNotice(householdId: string, tx: { amount: number; memo: string; categoryId: string | null; date: string }) {
-  const today = kstToday()
-  const { data: h, error: hErr } = await sb.from('households').select('start_day').eq('id', householdId).single()
+async function buildNotice(hid: string, tx: Tx, accounts: Account[], categories: Category[]) {
+  const today = kstDate()
+  const { data: h, error: hErr } = await sb.from('households').select('start_day').eq('id', hid).single()
   if (hErr) throw hErr
-  const p = periodOf(today, h.start_day as number)
-  const [cats, buds, txs] = await Promise.all([
-    sb.from('categories').select('id, name, group_key').eq('household_id', householdId),
-    sb.from('budgets').select('*').eq('household_id', householdId).eq('period', p.key),
-    sb.from('transactions').select('*').eq('household_id', householdId).gte('date', p.start).lte('date', p.end),
+  const startDay = h.start_day as number
+  const p = periodOf(today, startDay)
+  const [buds, txs] = await Promise.all([
+    sb.from('budgets').select('*').eq('household_id', hid).eq('period', p.key),
+    sb.from('transactions').select('*').eq('household_id', hid).gte('date', p.start).lte('date', p.end),
   ])
-  for (const r of [cats, buds, txs]) if (r.error) throw r.error
+  for (const r of [buds, txs]) if (r.error) throw r.error
   return paymentNotice({
     tx,
-    startDay: h.start_day as number,
+    startDay,
     today,
-    categories: (cats.data ?? []).map((c) => ({ id: c.id, name: c.name, groupKey: c.group_key })),
-    budgets: (buds.data ?? []).map((b) => ({ id: b.id, householdId, period: b.period, categoryId: b.category_id, memberId: b.member_id, amount: Number(b.amount) })),
-    transactions: (txs.data ?? []).map((t) => ({
-      id: t.id,
-      householdId,
-      date: t.date,
-      categoryId: t.category_id,
-      amount: Number(t.amount),
-      memberId: t.member_id,
-      payMethod: t.pay_method,
-      payMemberId: t.pay_member_id,
-      memo: t.memo,
-      source: t.source,
-      raw: t.raw,
-      excluded: t.excluded,
-      createdAt: t.created_at,
-    })),
+    categories,
+    accounts,
+    budgets: (buds.data ?? []).map(toBudget),
+    transactions: (txs.data ?? []).map(toTx),
   })
 }
