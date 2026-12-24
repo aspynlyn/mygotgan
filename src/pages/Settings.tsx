@@ -1,15 +1,15 @@
 import { useState, type ReactNode } from 'react'
 import { Button, Card, Chip, Page, Segmented, TextInput } from '../components/ui'
 import { db } from '../data'
-import { GROUP_LABEL, GROUPS, type GroupKey } from '../lib/types'
-import { useData, useStore } from '../store'
+import { GROUP_LABEL, GROUPS, ROLE_LABEL, ROLES, type AccountRole, type GroupKey } from '../lib/types'
+import { useData, useStore, type RuleTarget } from '../store'
 
 const START_DAYS = [1, 10, 15, 20, 25]
 
 export function Settings() {
   const { household, people, members, multi, categories } = useData()
   const s = useStore()
-  const [groupKey, setGroupKey] = useState<GroupKey>('variable')
+  const [groupKey, setGroupKey] = useState<GroupKey>('living')
   const customDay = !START_DAYS.includes(household.startDay)
   const [custom, setCustom] = useState(customDay)
   const shared = members.find((m) => m.kind === 'shared')
@@ -123,6 +123,8 @@ export function Settings() {
         <P>기록이나 예산에 쓰인 카테고리는 지우면 숨겨지기만 해요.</P>
       </Card>
 
+      <AccountsCard />
+
       <RulesCard />
 
       {db.createCollectToken && db.collectUrl && <CollectCard url={db.collectUrl} create={db.createCollectToken.bind(db)} />}
@@ -155,27 +157,125 @@ export function Settings() {
   )
 }
 
-/** 자동 분류 규칙: 메모에 키워드가 들어가면 그 카테고리로 넣는다. */
+/** 내 계좌: 거래가 어느 계좌에서 나갔는지로 생활비·커플·저축을 가른다. */
+function AccountsCard() {
+  const { activeAccounts } = useData()
+  const s = useStore()
+  const [name, setName] = useState('')
+  const [role, setRole] = useState<AccountRole>('living')
+  const [bank, setBank] = useState('')
+
+  return (
+    <Card>
+      <H>내 계좌</H>
+      <P>계좌끼리 옮긴 돈은 지출에서 빼고, 생활비 계좌에서 나간 돈으로 오늘 쓸 돈을 계산해요. 알림의 은행 이름과 카드 이름으로 어느 계좌인지 알아봐요.</P>
+      {activeAccounts.length === 0 && (
+        <Button tone="soft" full className="mt-3" onClick={() => s.addPresetAccounts()}>
+          기본 계좌 만들기 (월급·생활비·커플·파킹)
+        </Button>
+      )}
+      <ul className="mt-2 divide-y divide-line">
+        {activeAccounts.map((a) => (
+          <li key={a.id} className="flex flex-col gap-2 py-3">
+            <div className="flex items-center gap-2">
+              <CommitInput label="계좌 이름" value={a.name} maxLength={20} onCommit={(v) => s.updateAccount(a.id, { name: v })} className="flex-1" />
+              <RowButton onClick={() => s.removeAccount(a.id)}>지우기</RowButton>
+            </div>
+            <div className="flex items-center gap-2 text-[13px]">
+              <select
+                value={a.role}
+                onChange={(e) => s.updateAccount(a.id, { role: e.target.value as AccountRole })}
+                aria-label={`${a.name} 역할`}
+                className="h-9 rounded-xl bg-fill px-2 font-semibold outline-none"
+              >
+                {ROLES.map((r) => (
+                  <option key={r.key} value={r.key}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+              <div className="w-24">
+                <CommitInput label={`${a.name} 은행`} value={a.bank} placeholder="은행" allowEmpty maxLength={10} onCommit={(v) => s.updateAccount(a.id, { bank: v })} className="h-9! text-[13px]" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <CommitInput
+                  label={`${a.name} 알림 구분 글`}
+                  value={a.matchText}
+                  placeholder="알림 구분 글(선택)"
+                  allowEmpty
+                  maxLength={30}
+                  onCommit={(v) => s.updateAccount(a.id, { matchText: v })}
+                  className="h-9! text-[13px]"
+                />
+              </div>
+            </div>
+            <p className="text-[12px] text-sub">
+              {ROLES.find((r) => r.key === a.role)?.hint}
+              {a.balance !== null && ` · 잔액 ${a.balance.toLocaleString('ko-KR')}원`}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="mt-2 flex flex-col gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!name.trim()) return
+          s.addAccount({ name: name.trim(), role, bank: bank.trim() })
+          setName('')
+          setBank('')
+        }}
+      >
+        <div className="flex gap-2">
+          <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="계좌 이름" aria-label="새 계좌 이름" maxLength={20} className="h-11 min-w-0 flex-1" />
+          <select value={role} onChange={(e) => setRole(e.target.value as AccountRole)} aria-label="새 계좌 역할" className="h-13 w-28 shrink-0 rounded-field bg-fill px-3 text-[15px] outline-none">
+            {ROLES.map((r) => (
+              <option key={r.key} value={r.key}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <TextInput value={bank} onChange={(e) => setBank(e.target.value)} placeholder="은행 (농협, 토스뱅크)" aria-label="새 계좌 은행" maxLength={10} className="h-11" />
+        <Button tone="soft" full disabled={!name.trim()} className="h-11 text-[14px]">
+          계좌 추가
+        </Button>
+      </form>
+      <P>알림 구분 글: 같은 은행에 계좌가 여러 개면 알림에 들어가는 글(카드 이름, 계좌번호 일부)을 적어 주세요. 예: 토스뱅크 체크카드</P>
+    </Card>
+  )
+}
+
+/** 자동 분류 규칙: 가게·받는 곳에 키워드가 들어가면 카테고리로 넣거나, 내 계좌 이동으로 보거나, 무시한다. */
 function RulesCard() {
-  const { rules, categories, activeCategories } = useData()
+  const { rules, categories, activeCategories, accounts, activeAccounts } = useData()
   const s = useStore()
   const [keyword, setKeyword] = useState('')
-  const [categoryId, setCategoryId] = useState('')
+  const [target, setTarget] = useState('')
   const [msg, setMsg] = useState<string | null>(null)
   const catName = new Map(categories.map((c) => [c.id, c.name]))
+  const accName = new Map(accounts.map((a) => [a.id, a.name]))
   const list = [...rules].sort((a, b) => a.keyword.localeCompare(b.keyword, 'ko'))
+  const label = (r: (typeof rules)[number]) =>
+    r.action === 'ignore'
+      ? '기록 안 함'
+      : r.action === 'transfer'
+        ? `${accName.get(r.toAccountId ?? '') ?? '지운 계좌'}(으)로 이동`
+        : (catName.get(r.categoryId ?? '') ?? '지운 카테고리')
+  const parse = (v: string): RuleTarget | null =>
+    v === 'ignore' ? { action: 'ignore' } : v.startsWith('c:') ? { action: 'category', categoryId: v.slice(2) } : v.startsWith('t:') ? { action: 'transfer', toAccountId: v.slice(2) } : null
 
   return (
     <Card>
       <H>자동 분류</H>
-      <P>메모(가게 이름, 받는 사람)에 키워드가 들어가면 그 카테고리로 넣어요. 미분류 기록을 고칠 때도 만들 수 있어요.</P>
+      <P>가게 이름이나 받는 곳에 키워드가 들어가면 그 카테고리로 넣어요. 내 다른 계좌로 보내는 돈은 "계좌로 이동"을 고르면 지출에서 빠져요.</P>
       {list.length > 0 && (
         <ul className="mt-2 divide-y divide-line">
           {list.map((r) => (
             <li key={r.id} className="flex items-center gap-2 py-1">
               <span className="min-w-0 flex-1 truncate text-[15px]">
                 <span className="font-semibold">{r.keyword}</span>
-                <span className="text-sub"> → {catName.get(r.categoryId) ?? '지운 카테고리'}</span>
+                <span className="text-sub"> → {label(r)}</span>
               </span>
               <RowButton onClick={() => s.removeRule(r.id)}>지우기</RowButton>
             </li>
@@ -186,35 +286,41 @@ function RulesCard() {
         className="mt-3 flex flex-col gap-2"
         onSubmit={(e) => {
           e.preventDefault()
-          if (!keyword.trim() || !categoryId) return
-          const n = s.saveRule(keyword, categoryId)
-          setMsg(n ? `미분류 기록 ${n}건에도 바로 넣었어요.` : null)
+          const t = parse(target)
+          if (!keyword.trim() || !t) return
+          const n = s.saveRule(keyword, t)
+          setMsg(n ? `아직 분류 안 된 기록 ${n}건에도 바로 적용했어요.` : null)
           setKeyword('')
         }}
       >
         <div className="flex gap-2">
           <TextInput value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="키워드" aria-label="키워드" maxLength={30} className="h-11 min-w-0 flex-1" />
-          <select
-            value={categoryId}
-            onChange={(e) => setCategoryId(e.target.value)}
-            aria-label="카테고리"
-            className="h-13 w-36 shrink-0 rounded-field bg-fill px-3 text-[15px] outline-none"
-          >
-            <option value="">카테고리</option>
+          <select value={target} onChange={(e) => setTarget(e.target.value)} aria-label="하는 일" className="h-13 w-36 shrink-0 rounded-field bg-fill px-3 text-[15px] outline-none">
+            <option value="">하는 일</option>
             {GROUPS.map((g) => (
               <optgroup key={g.key} label={GROUP_LABEL[g.key]}>
                 {activeCategories
                   .filter((c) => c.groupKey === g.key)
                   .map((c) => (
-                    <option key={c.id} value={c.id}>
+                    <option key={c.id} value={`c:${c.id}`}>
                       {c.name}
                     </option>
                   ))}
               </optgroup>
             ))}
+            {activeAccounts.length > 0 && (
+              <optgroup label="계좌로 이동">
+                {activeAccounts.map((a) => (
+                  <option key={a.id} value={`t:${a.id}`}>
+                    {a.name}({ROLE_LABEL[a.role]})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <option value="ignore">기록 안 함</option>
           </select>
         </div>
-        <Button tone="soft" full disabled={!keyword.trim() || !categoryId} className="h-11 text-[14px]">
+        <Button tone="soft" full disabled={!keyword.trim() || !parse(target)} className="h-11 text-[14px]">
           규칙 추가
         </Button>
       </form>
@@ -300,8 +406,19 @@ function CommitInput({
   onCommit,
   label,
   className,
+  allowEmpty,
   ...p
-}: { value: string; onCommit: (v: string) => void; label: string; className?: string; maxLength?: number; inputMode?: 'numeric' }) {
+}: {
+  value: string
+  onCommit: (v: string) => void
+  label: string
+  className?: string
+  maxLength?: number
+  inputMode?: 'numeric'
+  placeholder?: string
+  /** 비운 채로 저장할 수 있게 한다 */
+  allowEmpty?: boolean
+}) {
   const [v, setV] = useState<string | null>(null)
   return (
     <TextInput
@@ -311,7 +428,7 @@ function CommitInput({
       onChange={(e) => setV(e.target.value)}
       onBlur={() => {
         const next = (v ?? value).trim()
-        if (next && next !== value) onCommit(next)
+        if ((next || allowEmpty) && next !== value) onCommit(next)
         setV(null)
       }}
       onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}

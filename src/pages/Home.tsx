@@ -2,35 +2,36 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Fab, TxSheet, type TxDraft } from '../components/TxSheet'
 import { Card, Page, ProgressBar, cx } from '../components/ui'
-import { budgetByCategory, budgetByGroup, dailyAllowance, groupOf, inPeriod, spentByCategory } from '../lib/calc'
+import { budgetByCategory, budgetByGroup, dailyAllowance, inPeriod, isMySpend, roleOf, spentByCategory } from '../lib/calc'
 import { num, won } from '../lib/format'
 import { periodLabel, periodOf, periodRangeLabel, today } from '../lib/period'
 import { useData } from '../store'
 
 export function Home() {
-  const { household, activeCategories, categories, budgets, transactions, multi, columns } = useData()
+  const { household, activeCategories, categories, budgets, transactions, multi, columns, accounts } = useData()
+  const ctx = { categories, accounts }
   const [draft, setDraft] = useState<TxDraft | null>(null)
 
   const t = today()
   const period = periodOf(t, household.startDay)
-  const a = dailyAllowance(transactions, categories, budgets, period, t)
+  const a = dailyAllowance(transactions, ctx, budgets, period, t)
   const budgetBy = budgetByCategory(budgets, period.key)
-  const spentBy = spentByCategory(transactions, period)
+  const spentBy = spentByCategory(transactions, ctx, period)
   const groupBudget = budgetByGroup(budgets, categories, period.key)
-  const g = groupOf(categories)
+  const roles = roleOf(accounts)
 
-  const rows = (key: 'variable' | 'fixed') =>
+  const rows = (key: 'living' | 'fixed') =>
     categories
       .filter((c) => c.groupKey === key)
       .sort((x, y) => x.sort - y.sort)
       .map((c) => ({ c, budget: budgetBy.get(c.id) ?? 0, spent: spentBy.get(c.id) ?? 0 }))
       .filter((r) => r.budget > 0 || r.spent > 0)
-  const variable = rows('variable')
+  const variable = rows('living')
   const fixed = rows('fixed')
   const fixedSpent = fixed.reduce((s, r) => s + r.spent, 0)
 
   const periodTx = transactions.filter((x) => inPeriod(x, period))
-  const excludedSum = periodTx.filter((x) => x.excluded).reduce((s, x) => s + x.amount, 0)
+  const excludedSum = periodTx.filter((x) => x.excluded && isMySpend(x, roles)).reduce((s, x) => s + x.amount, 0)
   const hasBudget = a.budget > 0
   const over = a.todayLeft < 0
 
@@ -38,7 +39,7 @@ export function Home() {
   const byMember = columns.map((m) => ({
     m,
     sum: periodTx
-      .filter((x) => x.memberId === m.id && (!x.categoryId || ['fixed', 'variable'].includes(g.get(x.categoryId) ?? '')))
+      .filter((x) => x.memberId === m.id && isMySpend(x, roles))
       .reduce((s, x) => s + x.amount, 0),
   }))
 
@@ -80,7 +81,7 @@ export function Home() {
           </>
         ) : (
           <>
-            <p className="mt-2 text-[18px] font-bold leading-snug">이번 달 생활비 예산을 세우면 하루에 쓸 돈을 알려줄게요.</p>
+            <p className="mt-2 text-[18px] font-bold leading-snug">생활비 통장에 돈을 넣거나 생활비 예산을 세우면 하루에 쓸 돈을 알려줄게요.</p>
             <Link to="/budget" className="mt-4 inline-flex h-11 items-center rounded-field bg-white px-4 text-[15px] font-semibold text-ink">
               예산 세우기
             </Link>
@@ -103,13 +104,14 @@ export function Home() {
               <li key={c.id} data-testid={`bar-${c.name}`}>
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="text-[15px] font-semibold">{c.name}</span>
-                  <span className={cx('num text-[14px] font-semibold', left < 0 ? 'text-danger' : 'text-ink')}>
-                    {budget > 0 ? (left < 0 ? `${won(-left)} 넘음` : `${won(left)} 남음`) : '예산 없음'}
+                  <span className={cx('num text-[14px] font-semibold', budget > 0 && left < 0 ? 'text-danger' : 'text-ink')}>
+                    {budget > 0 ? (left < 0 ? `${won(-left)} 넘음` : `${won(left)} 남음`) : won(spent)}
                   </span>
                 </div>
-                <ProgressBar value={spent} max={budget} className="mt-1.5" />
+                {/* 카테고리 예산이 없으면 생활비에서 차지하는 비중을 보여준다 */}
+                <ProgressBar value={spent} max={budget > 0 ? budget : Math.max(a.spent, spent)} className="mt-1.5" />
                 <div className="num mt-1 text-[12px] text-sub">
-                  {num(spent)} / {won(budget)}
+                  {budget > 0 ? `${num(spent)} / ${won(budget)}` : `생활비의 ${a.spent > 0 ? Math.round((spent / a.spent) * 100) : 0}%`}
                 </div>
               </li>
             )
@@ -126,7 +128,7 @@ export function Home() {
           {fixed.length > 0 && (
             <>
               <div className="flex items-baseline justify-between">
-                <h2 className="text-[17px] font-bold">고정지출</h2>
+                <h2 className="text-[17px] font-bold">고정비</h2>
                 <span className="num text-[13px] text-sub">
                   {num(fixedSpent)} / {won(groupBudget.fixed)}
                 </span>
@@ -149,7 +151,7 @@ export function Home() {
               <b className="font-semibold text-ink">{won(excludedSum)}</b>
             </p>
           )}
-          <p className="mt-3 text-[12px] text-faint">고정지출과 예산에서 뺀 지출은 "오늘 쓸 돈"에 들어가지 않아요.</p>
+          <p className="mt-3 text-[12px] text-faint">고정비와 예산에서 뺀 지출은 "오늘 쓸 돈"에 들어가지 않아요.</p>
         </Card>
       )}
 
