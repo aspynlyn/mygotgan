@@ -35,8 +35,9 @@ export function paymentNotice({ tx, startDay, categories, accounts, budgets, tra
   const tail = cat ? '' : ' 아직 미분류예요.'
   if (!isLivingSpend(tx, groups, roles) || tx.date !== today) return head + tail
 
+  // accounts 에는 이 알림에서 읽은 잔액이 들어 있다(withAlertBalance). 앱 홈과 같은 계산이다.
   const a = dailyAllowance(transactions, { categories, accounts }, budgets, periodOf(today, startDay), today)
-  if (a.state !== 'active' || a.budget <= 0) return head + tail
+  if (a.state !== 'active' || (a.mode === 'budget' && a.budget <= 0)) return head + tail
   const left = a.todayLeft >= 0 ? ` 오늘 쓸 돈 ${won(a.todayLeft)} 남았어요.` : ` 오늘 쓸 돈보다 ${won(-a.todayLeft)} 더 썼어요.`
   return head + left + tail
 }

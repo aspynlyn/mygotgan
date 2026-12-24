@@ -1,9 +1,11 @@
 // 단축어가 보낸 알림을 받아 inbox 에 저장하고, 계좌와 종류를 가려 거래로 기록한다.
 // 요청: POST, 헤더 Authorization: Bearer <수집 키>, 본문 JSON {"text": "..."} 또는 글 그대로.
 import { createClient } from 'jsr:@supabase/supabase-js@2'
-import { periodOf } from '../../../src/lib/period.ts'
+import { fetchAll } from '../../../src/lib/paging.ts'
+import { kstDate, periodOf } from '../../../src/lib/period.ts'
 import type { Account, Budget, Category, Tx } from '../../../src/lib/types.ts'
 import { resolveAccount } from '../_shared/accounts.ts'
+import { balanceOverwriteFilter, MERGE_WINDOW_MS, pickMergeTarget, planDeposit, requestClock, withAlertBalance } from '../_shared/collect.ts'
 import { normalizeMerchant } from '../_shared/merchant.ts'
 import { paymentNotice } from '../_shared/notice.ts'
 import { parseNotification } from '../_shared/parse.ts'
@@ -11,8 +13,6 @@ import { matchRule } from '../_shared/rules.ts'
 
 const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!)
 const DUP_WINDOW_MS = 2 * 60 * 1000
-/** 내 계좌 이동의 반대편 알림(예: 농협 출금 뒤 토스 입금)을 같은 건으로 보는 시간 */
-const MERGE_WINDOW_MS = 30 * 60 * 1000
 
 type Row = Record<string, unknown>
 const json = (status: number, body: Row) =>
@@ -23,9 +23,6 @@ async function sha256(s: string) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
-
-/** 한국 날짜 'YYYY-MM-DD' */
-const kstDate = (ms = Date.now()) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10)
 
 async function readText(req: Request): Promise<string> {
   const raw = await req.text()
@@ -94,6 +91,9 @@ const toBudget = (r: Row): Budget => ({
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return json(405, { error: 'POST only' })
+  // 이 요청의 시각과 한국 날짜는 여기서 한 번만 정한다(거래 날짜, 잔액 시각, 기간 계산이 같은 날을 보게)
+  const nowMs = Date.now()
+  const clock = requestClock(nowMs)
 
   const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '').trim()
   if (!token) return json(401, { error: 'missing token' })
@@ -109,15 +109,18 @@ Deno.serve(async (req) => {
   const text = (await readText(req)).trim()
   if (!text) return json(400, { error: 'empty text' })
 
-  await sb.from('collect_tokens').update({ last_used_at: new Date().toISOString() }).eq('id', key.id)
+  await sb.from('collect_tokens').update({ last_used_at: clock.at }).eq('id', key.id)
 
+  // received_at 은 이 요청 시각(잔액 시각과 같은 값)으로 넣는다
   const inbox = async (status: string, transactionId: string | null = null) => {
-    const { error } = await sb.from('inbox').insert({ household_id: hid, member_id: key.member_id, text, status, transaction_id: transactionId })
+    const { error } = await sb
+      .from('inbox')
+      .insert({ household_id: hid, member_id: key.member_id, text, status, transaction_id: transactionId, received_at: clock.at })
     if (error) throw error
   }
 
   try {
-    const since = new Date(Date.now() - DUP_WINDOW_MS).toISOString()
+    const since = new Date(nowMs - DUP_WINDOW_MS).toISOString()
     const { data: dup, error: dupErr } = await sb.from('inbox').select('id').eq('household_id', hid).eq('text', text).gte('received_at', since).limit(1)
     if (dupErr) throw dupErr
     if (dup?.length) {
@@ -125,7 +128,7 @@ Deno.serve(async (req) => {
       return json(200, { status: 'duplicate' })
     }
 
-    const today = kstDate()
+    const today = clock.today
     const parsed = parseNotification(text, today)
     if (parsed.kind === 'ignored' || parsed.kind === 'unparsed') {
       await inbox(parsed.kind)
@@ -138,7 +141,7 @@ Deno.serve(async (req) => {
       sb.from('rules').select('keyword, action, category_id, to_account_id').eq('household_id', hid),
     ])
     for (const r of [accRes, catRes, ruleRes]) if (r.error) throw r.error
-    const accounts = (accRes.data ?? []).map(toAccount)
+    let accounts = (accRes.data ?? []).map(toAccount)
     const categories = (catRes.data ?? []).map(toCategory)
     const rules = (ruleRes.data ?? []).map((r) => ({
       keyword: r.keyword as string,
@@ -149,7 +152,15 @@ Deno.serve(async (req) => {
 
     const account = resolveAccount(accounts, parsed.bank, text, parsed.kind === 'card' ? 'living' : parsed.bank === '농협' ? 'salary' : 'living')
     if (account && parsed.balance !== null) {
-      await sb.from('accounts').update({ balance: parsed.balance, balance_at: new Date().toISOString() }).eq('id', account.id)
+      // 저장된 잔액 시각이 이 요청보다 오래됐을 때만 바꾼다. 늦게 끝난 옛 요청이 최신 잔액을 덮지 않게.
+      const { error: balErr } = await sb
+        .from('accounts')
+        .update({ balance: parsed.balance, balance_at: clock.at })
+        .eq('id', account.id)
+        .or(balanceOverwriteFilter(clock.at))
+      if (balErr) console.error(balErr)
+      // 저장 결과와 상관없이 결제 직후 알림은 이 알림에서 읽은 잔액으로 계산한다
+      accounts = withAlertBalance(accounts, account.id, parsed.balance, clock.at)
     }
 
     // 카드 결제 취소: 같은 계좌·금액·가게로 31일 안에 알림 기록한 결제에 취소 표시
@@ -164,7 +175,7 @@ Deno.serve(async (req) => {
         .eq('amount', parsed.amount)
         .eq('merchant', merchant)
         .is('canceled_at', null)
-        .gte('date', kstDate(Date.now() - 31 * 86400 * 1000))
+        .gte('date', kstDate(new Date(nowMs - 31 * 86400 * 1000).toISOString()))
         .order('created_at', { ascending: false })
         .limit(1)
       if (account) q = q.eq('account_id', account.id)
@@ -174,42 +185,60 @@ Deno.serve(async (req) => {
         await inbox('unparsed')
         return json(200, { status: 'unparsed', message: `${won(parsed.amount)}(${merchant}) 취소 알림을 받았는데 취소할 결제를 못 찾았어요.` })
       }
-      const { error: upErr } = await sb.from('transactions').update({ canceled_at: new Date().toISOString() }).eq('id', hit[0].id)
+      const { error: upErr } = await sb.from('transactions').update({ canceled_at: clock.at }).eq('id', hit[0].id)
       if (upErr) throw upErr
       await inbox('canceled', hit[0].id as string)
       return json(200, { status: 'canceled', message: `${won(parsed.amount)}(${merchant}) 결제가 취소돼서 합계에서 뺐어요.` })
     }
 
-    // 입금: 같은 금액의 내 계좌 이동 반대편이면 합친다. 월급·더치페이 처리는 확인함에서 한다(입금 기록은 아직 만들지 않음).
+    // 입금: 같은 금액의 내 계좌 이동 반대편이면 먼저 합친다. 짝이 없을 때만 규칙(무시, 수입)을 본다.
+    // 월급·더치페이 처리는 확인함에서 한다(규칙에 안 걸린 입금은 기록을 만들지 않음).
     if (parsed.kind === 'bank' && parsed.direction === 'in') {
-      const rule = matchRule(parsed.counterparty, rules)
-      if (rule?.action === 'ignore') {
-        await inbox('ignored')
-        return json(200, { status: 'ignored' })
-      }
-      if (rule?.action === 'category' && rule.categoryId && categories.find((c) => c.id === rule.categoryId)?.groupKey === 'income') {
-        const tx = await insertTx({
-          kind: 'income', account_id: account?.id ?? null, category_id: rule.categoryId, amount: parsed.amount, date: parsed.date,
-          merchant: normalizeMerchant(parsed.counterparty), pay_method: 'transfer',
-        })
-        await inbox('recorded', tx.id)
-        return json(200, { status: 'recorded', message: `수입 ${won(parsed.amount)} 기록했어요.` })
-      }
+      let pair: { id: string } | null = null
       if (account) {
-        const { data: pair, error } = await sb
+        const { data: pairs, error } = await sb
           .from('transactions')
-          .select('id')
+          .select('id, created_at')
           .eq('household_id', hid)
           .eq('kind', 'transfer')
           .eq('to_account_id', account.id)
           .eq('amount', parsed.amount)
-          .gte('created_at', new Date(Date.now() - MERGE_WINDOW_MS).toISOString())
-          .limit(1)
+          .gte('created_at', new Date(nowMs - MERGE_WINDOW_MS).toISOString())
         if (error) throw error
-        if (pair?.length) {
-          await inbox('merged', pair[0].id as string)
-          return json(200, { status: 'merged' })
+        if (pairs?.length) {
+          // 이미 다른 입금 알림이 합쳐진 이동은 빼고 고른다(같은 금액 이동이 30분 안에 두 번 일어날 때)
+          const { data: done, error: doneErr } = await sb
+            .from('inbox')
+            .select('transaction_id')
+            .eq('household_id', hid)
+            .eq('status', 'merged')
+            .in('transaction_id', pairs.map((r) => r.id as string))
+          if (doneErr) throw doneErr
+          pair = pickMergeTarget(
+            pairs.map((r) => ({ id: r.id as string, createdAt: r.created_at as string })),
+            new Set((done ?? []).map((r) => r.transaction_id as string)),
+          )
         }
+      }
+      const rule = matchRule(parsed.counterparty, rules)
+      const incomeRule =
+        rule?.action === 'category' && !!rule.categoryId && categories.find((c) => c.id === rule.categoryId)?.groupKey === 'income'
+      const plan = planDeposit({ hasPair: !!pair, rule: rule?.action === 'ignore' ? 'ignore' : incomeRule ? 'income' : null })
+      if (plan === 'merged') {
+        await inbox('merged', pair!.id)
+        return json(200, { status: 'merged' })
+      }
+      if (plan === 'ignored') {
+        await inbox('ignored')
+        return json(200, { status: 'ignored' })
+      }
+      if (plan === 'income') {
+        const tx = await insertTx({
+          kind: 'income', account_id: account?.id ?? null, category_id: rule!.categoryId, amount: parsed.amount, date: parsed.date,
+          merchant: normalizeMerchant(parsed.counterparty), pay_method: 'transfer',
+        })
+        await inbox('recorded', tx.id)
+        return json(200, { status: 'recorded', message: `수입 ${won(parsed.amount)} 기록했어요.` })
       }
       await inbox('deposit')
       return json(200, { status: 'deposit' })
@@ -252,7 +281,7 @@ Deno.serve(async (req) => {
 
     let message: string
     try {
-      message = await buildNotice(hid, tx, accounts, categories)
+      message = await buildNotice(hid, tx, accounts, categories, today)
     } catch (e) {
       // 알림 문장을 못 만들어도 기록은 이미 됐으니 짧은 문장으로 대신한다.
       console.error(e)
@@ -264,10 +293,11 @@ Deno.serve(async (req) => {
     return json(500, { error: e instanceof Error ? e.message : String(e) })
   }
 
+  // created_at 은 이 요청 시각으로 넣는다(입금 알림을 합칠 이동을 30분 안에서 찾을 때 쓴다)
   async function insertTx(r: Row): Promise<Tx> {
     const { data, error } = await sb
       .from('transactions')
-      .insert({ household_id: hid, member_id: key!.member_id, source: 'notification', raw: text, memo: '', excluded: false, ...r })
+      .insert({ household_id: hid, member_id: key!.member_id, source: 'notification', raw: text, memo: '', excluded: false, created_at: clock.at, ...r })
       .select('*')
       .single()
     if (error) throw error
@@ -275,18 +305,30 @@ Deno.serve(async (req) => {
   }
 })
 
-/** 단축어가 띄울 결제 직후 알림 한 줄. 앱 홈과 같은 "오늘 쓸 돈" 계산을 쓴다. */
-async function buildNotice(hid: string, tx: Tx, accounts: Account[], categories: Category[]) {
-  const today = kstDate()
+/**
+ * 단축어가 띄울 결제 직후 알림 한 줄. 앱 홈과 같은 "오늘 쓸 돈" 계산을 쓴다.
+ * accounts 는 이 알림에서 읽은 잔액을 넣은 목록, today 는 이 요청의 한국 날짜다.
+ */
+async function buildNotice(hid: string, tx: Tx, accounts: Account[], categories: Category[], today: string) {
   const { data: h, error: hErr } = await sb.from('households').select('start_day').eq('id', hid).single()
   if (hErr) throw hErr
   const startDay = h.start_day as number
   const p = periodOf(today, startDay)
   const [buds, txs] = await Promise.all([
     sb.from('budgets').select('*').eq('household_id', hid).eq('period', p.key),
-    sb.from('transactions').select('*').eq('household_id', hid).gte('date', p.start).lte('date', p.end),
+    // 한 번에 1,000건까지만 오니 id 순으로 끝까지 나눠 받는다
+    fetchAll<Row>((from, to) =>
+      sb
+        .from('transactions')
+        .select('*')
+        .eq('household_id', hid)
+        .gte('date', p.start)
+        .lte('date', p.end)
+        .order('id')
+        .range(from, to),
+    ),
   ])
-  for (const r of [buds, txs]) if (r.error) throw r.error
+  if (buds.error) throw buds.error
   return paymentNotice({
     tx,
     startDay,
@@ -294,6 +336,6 @@ async function buildNotice(hid: string, tx: Tx, accounts: Account[], categories:
     categories,
     accounts,
     budgets: (buds.data ?? []).map(toBudget),
-    transactions: (txs.data ?? []).map(toTx),
+    transactions: txs.map(toTx),
   })
 }
