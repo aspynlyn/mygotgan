@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pickAccount, resolveAccount } from './accounts'
+import { alertFallbackRole, pickAccount, resolveAccount } from './accounts'
 
 const a = (id: string, role: string, bank: string, matchText = '') => ({ id, role, bank, matchText, archived: false })
 const accounts = [a('nh', 'salary', '농협'), a('toss', 'living', '토스뱅크'), a('moim', 'couple', '토스뱅크', '모임통장'), a('park', 'emergency', '')]
@@ -43,5 +43,15 @@ describe('pickAccount: 역할로 짐작했는지', () => {
   })
   it('은행이 맞는 계좌가 없어 역할로 고르면 짐작이다', () => {
     expect(pickAccount([a('t', 'living', '')], '토스뱅크', 'x', 'living')).toMatchObject({ account: { id: 't' }, guessed: true })
+  })
+})
+
+describe('alertFallbackRole', () => {
+  it('농협 계좌 알림만 월급, 카드 결제와 다른 은행은 생활비', () => {
+    expect(alertFallbackRole('농협', false)).toBe('salary')
+    expect(alertFallbackRole('NH농협', false)).toBe('salary')
+    expect(alertFallbackRole('농협', true)).toBe('living')
+    expect(alertFallbackRole('토스뱅크', false)).toBe('living')
+    expect(alertFallbackRole('토스뱅크', true)).toBe('living')
   })
 })

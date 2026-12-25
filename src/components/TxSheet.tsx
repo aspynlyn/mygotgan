@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { keptToAccount } from '../lib/calc'
 import { today } from '../lib/period'
 import { GROUPS, PAY_LABEL, ROLE_LABEL, SPEND_GROUPS, type GroupKey, type PayMethod, type Tx } from '../lib/types'
 import { useData, useStore } from '../store'
@@ -50,21 +51,26 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
     .sort((a, b) => a.sort - b.sort)
   const isTransfer = editing?.kind === 'transfer'
   const isSpend = SPEND_GROUPS.includes(groupKey)
-  const canSave = amount > 0 && !!date && (isTransfer || !!categoryId)
+  // 커플통장 안에서 쓴 돈은 별도 장부라 카테고리 없이도 저장한다
+  const inCouple = groupKey !== 'income' && accounts.find((a) => a.id === accountId)?.role === 'couple'
+  const canSave = amount > 0 && !!date && (isTransfer || !!categoryId || inCouple)
   // 알림으로 들어온 기록에 처음 카테고리를 붙일 때, 같은 가게면 다음부터 자동으로 분류할지 묻는다.
   const canLearn = !!editing && !isTransfer && !editing.categoryId && !!editing.merchant
   const accName = (id: string | null) => accounts.find((a) => a.id === id)?.name ?? '계좌 없음'
 
   const save = () => {
     if (!canSave) return
+    const kind = isTransfer ? 'transfer' : groupKey === 'income' ? 'income' : 'expense'
     saveTx({
       id: editing?.id,
       amount,
       date,
-      kind: isTransfer ? 'transfer' : groupKey === 'income' ? 'income' : 'expense',
+      kind,
       accountId,
       review: false,
       categoryId: isTransfer ? null : categoryId,
+      // 커플통장 입금을 다른 카테고리·수입·다른 계좌로 고치면 받는 계좌를 지워 커플 입금으로 세지 않는다. 이동은 그대로 둔다.
+      ...(isTransfer ? {} : { toAccountId: keptToAccount(editing, { kind, accountId, categoryId }, { categories, accounts }) }),
       // 카테고리를 골라 저장하면 더치페이 연결을 푼다(수입으로도 세고 지출에서도 빼는 일이 없게).
       offsetOf: null,
       // 혼자 쓸 때는 화면에 묻지 않고 본인으로 채운다.
@@ -203,7 +209,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
           <TextInput value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="나만 보는 메모" maxLength={60} />
         </Field>
 
-        {canLearn && (
+        {canLearn && !!categoryId && (
           <div className="flex items-center justify-between gap-4 rounded-field bg-fill px-4 py-3">
             <div className="min-w-0">
               <div className="text-[15px] font-semibold">다음부터 자동으로 분류</div>

@@ -5,7 +5,7 @@ import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { fetchAll } from '../../../src/lib/paging.ts'
 import { kstDate, periodOf } from '../../../src/lib/period.ts'
 import type { Account, Budget, Category, Tx } from '../../../src/lib/types.ts'
-import { pickAccount } from '../_shared/accounts.ts'
+import { alertFallbackRole, pickAccount } from '../_shared/accounts.ts'
 import { classifyChoices, classifyMessage, pickClassifyCategory } from '../_shared/classify.ts'
 import { balanceOverwriteFilter, MERGE_WINDOW_MS, pickMergeTarget, planDeposit, requestClock, withAlertBalance } from '../_shared/collect.ts'
 import { normalizeMerchant } from '../_shared/merchant.ts'
@@ -174,7 +174,7 @@ Deno.serve(async (req) => {
       toAccountId: r.to_account_id as string | null,
     }))
 
-    const { account, guessed: accountGuessed } = pickAccount(accounts, parsed.bank, text, parsed.kind === 'card' ? 'living' : parsed.bank === '농협' ? 'salary' : 'living')
+    const { account, guessed: accountGuessed } = pickAccount(accounts, parsed.bank, text, alertFallbackRole(parsed.bank, parsed.kind === 'card'))
     if (account && parsed.balance !== null) {
       // 저장된 잔액 시각이 이 요청보다 오래됐을 때만 바꾼다. 늦게 끝난 옛 요청이 최신 잔액을 덮지 않게.
       const { error: balErr } = await sb

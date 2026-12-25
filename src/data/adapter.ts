@@ -24,6 +24,8 @@ export interface DataAdapter {
   saveHousehold(h: Household): Promise<void>
   upsert<T extends TableName>(table: T, rows: Tables[T][]): Promise<void>
   remove(table: TableName, ids: string[]): Promise<void>
+  /** 손으로 넣은 계좌 잔액을 저장한다. upsert 는 잔액을 빼고 보내서 따로 둔다. */
+  setBalance(id: string, balance: number, at: string): Promise<void>
   /** supabase 전용: 단축어 수집 키를 새로 만든다. 이전 키는 폐기된다. 키 원문은 이때만 받을 수 있다. */
   createCollectToken?(): Promise<string>
   /** supabase 전용: 단축어가 알림을 보낼 주소 */

@@ -57,7 +57,10 @@ interface State extends Partial<Snapshot> {
   removeRule(id: string): void
   addAccount(a: { name: string; role: AccountRole; bank: string; matchText?: string }): void
   addPresetAccounts(): void
-  updateAccount(id: string, patch: Partial<Pick<Account, 'name' | 'role' | 'bank' | 'matchText' | 'balance' | 'balanceAt' | 'archived'>>): void
+  /** 계좌 정보만 바꾼다. 잔액은 setBalance 로만 바꾼다(supabase upsert 는 잔액을 빼고 보낸다). */
+  updateAccount(id: string, patch: Partial<Pick<Account, 'name' | 'role' | 'bank' | 'matchText' | 'archived'>>): void
+  /** 손으로 넣은 잔액을 지금 시각으로 저장한다 */
+  setBalance(id: string, balance: number): void
   removeAccount(id: string): void
 }
 
@@ -372,6 +375,11 @@ export const useStore = create<State>((set, get) => {
     updateAccount(id, patch) {
       const a = get().accounts!.find((x) => x.id === id)
       if (a) put('accounts', [{ ...a, ...patch }])
+    },
+    setBalance(id, balance) {
+      const at = new Date().toISOString()
+      set({ accounts: get().accounts!.map((a) => (a.id === id ? { ...a, balance, balanceAt: at } : a)) })
+      bg(db.setBalance(id, balance, at))
     },
     removeAccount(id) {
       const s = get()

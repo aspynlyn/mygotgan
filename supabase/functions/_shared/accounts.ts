@@ -10,6 +10,16 @@ export interface AccountLike {
 
 const norm = (s: string) => s.replace(/\s+/g, '').toLowerCase()
 
+/** 은행 이름이 같은가(한쪽이 다른 쪽을 품으면 같다고 본다. 예: '농협' 과 'NH농협') */
+export function sameBankName(x: string, y: string): boolean {
+  return !!x && !!y && (norm(x).includes(norm(y)) || norm(y).includes(norm(x)))
+}
+
+/** 은행이 맞는 계좌가 없을 때 알림이 고르는 역할: 카드 결제는 생활비, 농협 계좌 알림은 월급, 나머지는 생활비 */
+export function alertFallbackRole(bank: string, isCard: boolean): string {
+  return !isCard && sameBankName(bank, '농협') ? 'salary' : 'living'
+}
+
 /**
  * 1) 은행이 같은 계좌 중 알림 구분 글이 알림에 들어 있는 계좌(가장 긴 글이 이긴다)
  * 2) 은행이 같고 구분 글이 빈 계좌(그 은행의 기본 계좌)
@@ -28,7 +38,7 @@ export function resolveAccount<A extends AccountLike>(accounts: A[], bank: strin
 export function pickAccount<A extends AccountLike>(accounts: A[], bank: string, text: string, fallbackRole: string): { account: A | null; guessed: boolean } {
   const live = accounts.filter((a) => !a.archived)
   const t = norm(text)
-  const sameBank = live.filter((a) => a.bank && (norm(bank).includes(norm(a.bank)) || norm(a.bank).includes(norm(bank))))
+  const sameBank = live.filter((a) => sameBankName(a.bank, bank))
   const byText = sameBank
     .filter((a) => a.matchText && t.includes(norm(a.matchText)))
     .sort((x, y) => norm(y.matchText).length - norm(x.matchText).length)
