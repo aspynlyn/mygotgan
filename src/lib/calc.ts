@@ -1,6 +1,7 @@
 import { diffDays, kstDate, periodByKey, shiftKey, ymd, type Period, type Range } from './period.ts'
 import type { Account, AccountRole, Budget, Category, GroupKey, Tx } from './types.ts'
-import { SAVING_ROLES } from './types.ts'
+import { ROLES, SAVING_ROLES } from './types.ts'
+import { alertFallbackRole, pickAccount, sameBankName } from '../../supabase/functions/_shared/accounts.ts'
 
 export const inPeriod = (t: Tx, p: Range) => t.date >= p.start && t.date <= p.end
 
@@ -330,8 +331,13 @@ export interface MerchantRank {
 
 /** 범위 안 생활비 가게 순위. 저장된 가게 이름(서버가 저장할 때 정리함)으로 묶는다. 금액, 건수 많은 순, 이름순. */
 export function merchantRanking(txs: Tx[], ctx: Ctx, range: Range): MerchantRank[] {
+  return rankByMerchant(livingRows(txs, ctx, range))
+}
+
+/** 기록과 금액을 가게 이름(앞뒤 공백 정리)으로 묶어 금액, 건수 많은 순, 이름순으로 정렬한다 */
+export function rankByMerchant(rows: { t: Tx; amount: number }[]): MerchantRank[] {
   const m = new Map<string, MerchantRank>()
-  for (const { t, amount } of livingRows(txs, ctx, range)) {
+  for (const { t, amount } of rows) {
     const k = t.merchant.trim()
     const r = m.get(k) ?? { merchant: k, amount: 0, count: 0 }
     r.amount += amount
@@ -386,4 +392,164 @@ export function spentByDate(txs: Tx[], ctx: Ctx, p: Period, todayStr: string): M
     m.set(t.date, (m.get(t.date) ?? 0) + net(t))
   }
   return m
+}
+
+/** 자산 탭 계좌 순서: 숨기지 않은 계좌를 역할 순서(ROLES)로, 같은 역할 안에서는 sort 순 */
+export function assetAccounts(accounts: Account[]): Account[] {
+  const order = new Map(ROLES.map((r, i) => [r.key, i]))
+  return accounts
+    .filter((a) => !a.archived)
+    .sort((a, b) => (order.get(a.role) ?? 99) - (order.get(b.role) ?? 99) || a.sort - b.sort)
+}
+
+/** 알림을 읽는 은행(_shared/parse.ts 가 내는 bank). 이 밖의 은행 계좌에는 알림 잔액이 들어오지 않는다 */
+const ALERT_BANKS = ['농협', '토스뱅크']
+
+/**
+ * 알림 잔액이 들어올 수 없는 계좌인가. 알림이 계좌를 고르는 규칙(_shared/accounts.ts pickAccount)으로 바로 따진다.
+ * 생활비·월급 계좌는 은행이 맞는 계좌가 없을 때 역할로 골라질 수 있어 알림 계좌로 본다.
+ * 은행 이름이 비었거나 알림을 읽는 은행(농협, 토스뱅크)이 아니면 손 잔액 계좌다.
+ * 알림 구분 글이 있으면 알림이 고를 수 있다. 없으면 그 은행 알림이 이 계좌로 가는지 본다.
+ * 대체 역할은 알림이 실제로 쓰는 것만 본다: 농협은 계좌 알림뿐이라 월급, 토스뱅크는 카드·입금 모두 생활비. 그래서 계좌 순서와 상관없다.
+ * 예: 기본 계좌 그대로의 커플통장(토스뱅크, 구분 글 없음)은 토스 알림이 늘 토스 생활비통장으로 가니 손 잔액 계좌다.
+ */
+export function isManualBalance(a: Account, accounts: Account[]): boolean {
+  if (a.role === 'living' || a.role === 'salary') return false
+  const bank = ALERT_BANKS.find((b) => sameBankName(a.bank.trim(), b))
+  if (!bank) return true
+  if (a.matchText) return false
+  const list = accounts.some((x) => x.id === a.id) ? accounts : [...accounts, a]
+  return pickAccount(list, bank, '', alertFallbackRole(bank, false)).account?.id !== a.id
+}
+
+/**
+ * 다른 내 계좌에서 커플통장(accountId)에 넣은 돈인가. 커플통장 장부(넣은 돈)와 커플통장 추정 잔액이 같이 쓴다.
+ * 커플이 아닌 계좌에서 이 계좌로 옮긴 돈, 또는 받는 계좌 없이 적은 커플 카테고리 지출(손으로 적은 커플 입금).
+ */
+function isCoupleDeposit(t: Tx, accountId: string, roles: Map<string, AccountRole>, groups: Map<string, GroupKey>): boolean {
+  if (t.accountId && roles.get(t.accountId) === 'couple') return false
+  if (t.toAccountId === accountId) return true
+  return !t.toAccountId && t.kind === 'expense' && !!t.categoryId && groups.get(t.categoryId) === 'couple'
+}
+
+/**
+ * 기록을 고쳐 저장할 때 남길 받는 계좌. 커플통장 입금(받는 계좌가 커플인 커플 카테고리 지출)은
+ * 지출 그대로, 나간 계좌 그대로, 커플 카테고리 그대로일 때만 받는 계좌를 남긴다. 그 밖에는 null(커플 입금으로 세지 않게).
+ * 이동 기록은 받는 계좌를 그대로 두므로 여기서 다루지 않는다.
+ */
+export function keptToAccount(prev: Tx | undefined, next: Pick<Tx, 'kind' | 'accountId' | 'categoryId'>, ctx: Ctx): string | null {
+  if (!prev?.toAccountId || next.kind !== 'expense' || next.accountId !== prev.accountId) return null
+  if (next.accountId && roleOf(ctx.accounts).get(next.accountId) === 'couple') return null
+  if (!next.categoryId || groupOf(ctx.categories).get(next.categoryId) !== 'couple') return null
+  return prev.toAccountId
+}
+
+export interface EstimatedBalance {
+  /** 보여 줄 잔액. 잔액을 모르면 null */
+  amount: number | null
+  /** 손 잔액 뒤 기록으로 바뀐 값이면 true */
+  estimated: boolean
+  /** 손 잔액 뒤 기록으로 더하고 뺀 돈 */
+  since: number
+}
+
+/**
+ * 계좌 잔액. ctx.accounts 는 같은 가계부 계좌 전부(알림이 올 수 있는지 따질 때 쓴다). 손 잔액 계좌(isManualBalance)는 잔액을 넣은 뒤(createdAt > balanceAt) 기록된 입출금을 더해 추정한다.
+ * 들어온 돈: 이 계좌로 옮긴 돈(이동, 커플 입금), 확인한 수입. 커플통장은 장부의 넣은 돈과 같은 기준(isCoupleDeposit)이다.
+ * 나간 돈: 이 계좌에서 나간 지출과 이동. 취소된 기록은 뺀다.
+ * 알림 잔액 계좌는 추정하지 않고 저장된 잔액 그대로 쓴다.
+ */
+export function estimatedBalance(a: Account, txs: Tx[], ctx: Ctx): EstimatedBalance {
+  if (a.balance === null || a.balanceAt === null || !isManualBalance(a, ctx.accounts)) return { amount: a.balance, estimated: false, since: 0 }
+  const roles = roleOf(ctx.accounts)
+  const groups = groupOf(ctx.categories)
+  const deposit = (t: Tx) => (a.role === 'couple' ? isCoupleDeposit(t, a.id, roles, groups) : t.toAccountId === a.id)
+  const base = Date.parse(a.balanceAt)
+  let since = 0
+  for (const t of txs) {
+    if (t.canceledAt || !(Date.parse(t.createdAt) > base)) continue
+    if (deposit(t)) since += t.amount
+    else if (t.accountId === a.id && t.kind === 'income' && !t.review) since += t.amount
+    else if (t.accountId === a.id && (t.kind === 'expense' || t.kind === 'transfer')) since -= t.amount
+  }
+  return { amount: a.balance + since, estimated: since !== 0, since }
+}
+
+/**
+ * 순자산: 숨기지 않은 계좌 잔액(추정 포함) 합계. 커플통장은 넣을 때 이미 내 지출이라 뺀다.
+ * 잔액을 모르는 계좌는 더하지 않고 unknown 으로 센다.
+ */
+export function netWorth(txs: Tx[], ctx: Ctx): { total: number; unknown: number } {
+  let total = 0
+  let unknown = 0
+  for (const a of ctx.accounts) {
+    if (a.archived || a.role === 'couple') continue
+    const { amount } = estimatedBalance(a, txs, ctx)
+    if (amount === null) unknown += 1
+    else total += amount
+  }
+  return { total, unknown }
+}
+
+export interface CoupleLedger {
+  /** 다른 내 계좌에서 넣은 돈 */
+  deposited: number
+  /** 커플통장에서 쓴 돈 */
+  spent: number
+  /** 쓴 기록. 날짜, 같은 날이면 기록 시각 내림차순 */
+  rows: Tx[]
+  merchants: MerchantRank[]
+}
+
+/**
+ * 커플통장 장부(기간 첫날~오늘, 취소 제외).
+ * 넣은 돈: 커플이 아닌 계좌에서 이 계좌로 옮긴 돈, 또는 받는 계좌 없이 적은 커플 카테고리 지출.
+ * 쓴 돈: 이 계좌에서 나간 지출 원래 금액(더치페이 차감, 예산 제외 표시는 보지 않음).
+ * 내 지출 합계에는 넣지 않는다(isMySpend).
+ */
+export function coupleLedger(txs: Tx[], ctx: Ctx, accountId: string, p: Period, todayStr: string): CoupleLedger {
+  const roles = roleOf(ctx.accounts)
+  const groups = groupOf(ctx.categories)
+  const asOf = countedUntil(p, todayStr)
+  let deposited = 0
+  const rows: Tx[] = []
+  for (const t of txs) {
+    if (!inPeriod(t, p) || t.date > asOf || t.canceledAt) continue
+    if (t.kind === 'expense' && t.accountId === accountId) {
+      rows.push(t)
+      continue
+    }
+    if (isCoupleDeposit(t, accountId, roles, groups)) deposited += t.amount
+  }
+  rows.sort((a, b) => (a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)))
+  return {
+    deposited,
+    spent: rows.reduce((s, t) => s + t.amount, 0),
+    rows,
+    merchants: rankByMerchant(rows.map((t) => ({ t, amount: t.amount }))),
+  }
+}
+
+/** 경조사 카테고리인가: 비정기 묶음에서 이름이 '경조사'. 숨긴 것도 포함 */
+export function isEventCategory(c: Category): boolean {
+  return c.groupKey === 'irregular' && c.name.trim() === '경조사'
+}
+
+/** 이 계좌에서 올해(오늘까지) 낸 경조사. 취소 제외, 원래 금액, 날짜 내림차순 */
+export function yearlyEvents(txs: Tx[], categories: Category[], accountId: string, todayStr: string): { total: number; rows: Tx[] } {
+  const ids = new Set(categories.filter(isEventCategory).map((c) => c.id))
+  const year = todayStr.slice(0, 4)
+  const rows = txs
+    .filter(
+      (t) =>
+        t.kind === 'expense' &&
+        !t.canceledAt &&
+        t.accountId === accountId &&
+        !!t.categoryId &&
+        ids.has(t.categoryId) &&
+        t.date.slice(0, 4) === year &&
+        t.date <= todayStr,
+    )
+    .sort((a, b) => (a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)))
+  return { total: rows.reduce((s, t) => s + t.amount, 0), rows }
 }

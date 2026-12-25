@@ -30,6 +30,7 @@ vi.mock('./data', () => ({
     saveHousehold: vi.fn(async () => {}),
     upsert: vi.fn(async () => {}),
     remove: vi.fn(async () => {}),
+    setBalance: vi.fn(async (..._a: unknown[]) => {}),
     pendingDeposits: (...a: unknown[]) => pendingDeposits(...a),
     mergeDeposit: (...a: unknown[]) => mergeDeposit(...a),
   },
@@ -408,6 +409,22 @@ describe('확인함', () => {
     expect(find('back')).toMatchObject({ kind: 'income', categoryId: 'salary', offsetOf: null })
   })
 
+  it('확인함에서 커플통장에 넣은 돈을 기록 고치기에서 다른 카테고리로 바꾸면 받는 계좌가 빠진다', async () => {
+    const { keptToAccount } = await import('./lib/calc')
+    const cp: Account = { ...accounts[1], id: 'cp', name: '커플', role: 'couple', bank: '토스뱅크' }
+    const coupleCat: Category = { id: 'couple', householdId: 'h', groupKey: 'couple', name: '커플통장', sort: 0, archived: false }
+    const moved = tx('moved', { accountId: 'nh', toAccountId: 'cp', categoryId: 'couple', payMethod: 'transfer', amount: 300000 })
+    useStore.setState({ ...snap('처음'), accounts: [...accounts, cp], categories: [...categories, coupleCat], transactions: [moved], rules: [], user, status: 'ready', notice: null })
+    const c = { accounts: s().accounts!, categories: s().categories! }
+    // TxSheet 가 카테고리만 식비로 바꿔 저장할 때 넘기는 값
+    const next = { kind: 'expense' as const, accountId: 'nh', categoryId: 'food' }
+    s().saveTx({ ...input('moved'), amount: 300000, date: '2026-12-20', ...next, toAccountId: keptToAccount(moved, next, c) })
+    expect(find('moved')).toMatchObject({ categoryId: 'food', toAccountId: null })
+    // 커플 카테고리 그대로면 받는 계좌를 남긴다
+    s().saveTx({ ...input('moved'), amount: 300000, date: '2026-12-20', kind: 'expense', accountId: 'nh', categoryId: 'couple', toAccountId: keptToAccount(moved, { kind: 'expense', accountId: 'nh', categoryId: 'couple' }, c) })
+    expect(find('moved')).toMatchObject({ categoryId: 'couple', toAccountId: 'cp' })
+  })
+
   it('들어온 돈은 자동을 켜고 기록 안 함으로 처리해도 규칙을 만들지 않는다', () => {
     const back = tx('back', { kind: 'income', merchant: '친구', review: true })
     setup([back])
@@ -483,5 +500,36 @@ describe('확인함', () => {
     const store = await import('./store')
     const inbox = await import('./lib/inbox')
     expect(store.applyTransfer).toBe(inbox.applyTransfer)
+  })
+})
+
+// 4번 묶음 손 잔액. 계약: store.setBalance(id, balance) 는 at = 지금 ISO 로 상태의 balance/balanceAt 을 바꾸고
+// db.setBalance(id, balance, at) 로 저장한다. upsert 는 부르지 않는다(supabase upsert 는 잔액을 빼고 보낸다).
+describe('store.setBalance', () => {
+  const accounts: Account[] = [
+    { id: 'pk', householdId: 'h', memberId: 'm', name: '파킹통장', role: 'emergency', bank: '', matchText: '', balance: 1000000, balanceAt: '2026-12-10T00:00:00.000Z', sort: 0, archived: false, createdAt: '' },
+    { id: 'toss', householdId: 'h', memberId: 'm', name: '토스', role: 'living', bank: '토스뱅크', matchText: '', balance: 395000, balanceAt: '2026-12-25T01:01:00.000Z', sort: 1, archived: false, createdAt: '' },
+  ]
+
+  beforeEach(() => {
+    upsert.mockClear()
+    vi.mocked((db as unknown as { setBalance: (...a: unknown[]) => Promise<void> }).setBalance).mockClear()
+    useStore.setState({ ...snap('처음'), accounts, user, status: 'ready', notice: null })
+  })
+
+  it('상태의 잔액과 시각을 바꾸고 db.setBalance 를 같은 시각으로 한 번 부르며 upsert 는 부르지 않는다', () => {
+    const before = Date.now()
+    useStore.getState().setBalance('pk', 1200000)
+    const pk = useStore.getState().accounts!.find((a) => a.id === 'pk')!
+    expect(pk.balance).toBe(1200000)
+    expect(typeof pk.balanceAt).toBe('string')
+    expect(new Date(pk.balanceAt!).toISOString()).toBe(pk.balanceAt)
+    expect(Date.parse(pk.balanceAt!)).toBeGreaterThanOrEqual(before - 1000)
+    const setBalance = vi.mocked((db as unknown as { setBalance: (...a: unknown[]) => Promise<void> }).setBalance)
+    expect(setBalance).toHaveBeenCalledTimes(1)
+    expect(setBalance).toHaveBeenCalledWith('pk', 1200000, pk.balanceAt)
+    expect(upsert).not.toHaveBeenCalled()
+    // 다른 계좌는 그대로
+    expect(useStore.getState().accounts!.find((a) => a.id === 'toss')).toEqual(accounts[1])
   })
 })
