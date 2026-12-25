@@ -105,6 +105,11 @@ export class SupabaseAdapter implements DataAdapter {
     const { error } = await this.sb.from(table).upsert(body)
     if (error) throw error
   }
+  async setBalance(id: string, balance: number, at: string) {
+    // 사람이 지금 넣은 값이 가장 새 값이라 덮어쓰기 조건 없이 바꾼다. 그 뒤에 오는 알림은 기존 규칙대로 다시 덮는다.
+    const { error } = await this.sb.from('accounts').update({ balance, balance_at: at }).eq('id', id)
+    if (error) throw error
+  }
   async remove(table: TableName, ids: string[]) {
     if (!ids.length) return
     const { error } = await this.sb.from(table).delete().in('id', ids)

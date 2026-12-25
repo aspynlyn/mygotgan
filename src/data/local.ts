@@ -77,6 +77,11 @@ export class LocalAdapter implements DataAdapter {
     const gone = new Set(ids)
     write(DATA_KEY, { ...s, [table]: ((s[table] ?? []) as { id: string }[]).filter((r) => !gone.has(r.id)) })
   }
+  async setBalance(id: string, balance: number, at: string) {
+    const s = read<Snapshot>(DATA_KEY)
+    if (!s) return
+    write(DATA_KEY, { ...s, accounts: (s.accounts ?? []).map((a) => (a.id === id ? { ...a, balance, balanceAt: at } : a)) })
+  }
   async reset() {
     localStorage.removeItem(DATA_KEY)
   }

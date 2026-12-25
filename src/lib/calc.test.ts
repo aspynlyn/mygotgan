@@ -1,16 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import * as calc from './calc'
 import {
+  assetAccounts,
   BALANCE_STALE_DAYS,
+  coupleLedger,
   dailyAllowance,
+  estimatedBalance,
+  isEventCategory,
+  isManualBalance,
+  keptToAccount,
   lastPeriodSameRange,
   livingAnalysis,
   livingBudget,
   livingByCategory,
   merchantRanking,
+  netWorth,
+  rankByMerchant,
   savedIn,
   spentByCategory,
   spentByDate,
+  yearlyEvents,
 } from './calc'
 import { kstDate, periodByKey, periodOf, shiftKey } from './period'
 import type { Account, Budget, Category, Tx } from './types'
@@ -772,5 +781,254 @@ describe('더치페이 차감은 수입만', () => {
     const wrong = { ...base, id: 'o1', kind: 'expense' as const, amount: 50000, offsetOf: 'e1' }
     const back = { ...base, id: 'd1', kind: 'income' as const, amount: 10000, offsetOf: 'e1' }
     expect(netAmounts([meal, wrong, back])(meal)).toBe(20000)
+  })
+})
+
+// 4번 묶음: 자산 탭, 커플통장 장부, 파킹통장 손 잔액, 경조사
+describe('자산 탭 계좌 순서(assetAccounts)', () => {
+  it('숨긴 계좌는 빼고 역할 순서(월급, 생활비, 커플, 비상금, 적금, 투자, 기타), 같은 역할은 sort 순', () => {
+    const list: Account[] = [
+      { ...acc('pk', 'emergency'), sort: 0 },
+      { ...acc('nh', 'salary'), sort: 3 },
+      { ...acc('cp', 'couple'), sort: 1 },
+      { ...acc('old', 'living'), archived: true },
+    ]
+    expect(assetAccounts(list).map((a) => a.id)).toEqual(['nh', 'cp', 'pk'])
+  })
+  it('같은 역할 안에서는 sort 오름차순', () => {
+    const list: Account[] = [{ ...acc('s2', 'saving'), sort: 5 }, { ...acc('s1', 'saving'), sort: 2 }, { ...acc('t', 'living'), sort: 9 }]
+    expect(assetAccounts(list).map((a) => a.id)).toEqual(['t', 's1', 's2'])
+  })
+})
+
+describe('알림 잔액이 들어올 수 없는 계좌(isManualBalance)', () => {
+  it('은행 이름이 비었고 생활비·월급 역할이 아니면 손 잔액 계좌', () => {
+    expect(isManualBalance({ ...acc('a', 'emergency'), bank: '' }, [])).toBe(true)
+    expect(isManualBalance({ ...acc('a', 'saving'), bank: ' ' }, [])).toBe(true)
+    // 알림을 읽지 않는 은행(농협, 토스뱅크 밖)은 알림 잔액이 들어올 수 없다
+    expect(isManualBalance({ ...acc('a', 'emergency'), bank: '케이뱅크' }, [])).toBe(true)
+    expect(isManualBalance({ ...acc('a', 'living'), bank: '' }, [])).toBe(false)
+    expect(isManualBalance({ ...acc('a', 'salary'), bank: '' }, [])).toBe(false)
+  })
+  it('은행이 있어도 알림이 고를 수 없는 계좌는 손 잔액 계좌(기본 계좌의 커플통장)', () => {
+    const nh: Account = { ...acc('nh', 'salary'), bank: '농협' }
+    const toss: Account = { ...acc('toss', 'living'), bank: '토스뱅크' }
+    const cp: Account = { ...acc('cp', 'couple'), bank: '토스뱅크' }
+    const pk: Account = { ...acc('pk', 'emergency'), bank: '' }
+    const list = [nh, toss, cp, pk]
+    expect(isManualBalance(cp, list)).toBe(true)
+    expect(isManualBalance(toss, list)).toBe(false)
+    // 구분 글이 있으면 알림이 그 계좌를 고를 수 있다
+    expect(isManualBalance({ ...cp, matchText: '모임' }, [nh, toss, { ...cp, matchText: '모임' }, pk])).toBe(false)
+    // 같은 은행 계좌가 하나뿐이면 그 은행 알림은 그 계좌로 간다
+    expect(isManualBalance(cp, [nh, cp, pk])).toBe(false)
+  })
+  it('계좌 순서가 바뀌어도 결과가 같다(토스 알림은 생활비 역할로만 고른다)', () => {
+    const nh: Account = { ...acc('nh', 'salary'), bank: '농협' }
+    const toss: Account = { ...acc('toss', 'living'), bank: '토스뱅크' }
+    const cp: Account = { ...acc('cp', 'couple'), bank: '토스뱅크' }
+    const pk: Account = { ...acc('pk', 'emergency'), bank: '' }
+    const sv: Account = { ...acc('sv', 'saving'), bank: '토스뱅크' }
+    for (const list of [[nh, toss, cp, pk], [nh, cp, toss, pk], [cp, toss, nh, pk], [cp, nh, pk, toss]]) {
+      expect(isManualBalance(cp, list)).toBe(true)
+      expect(isManualBalance(toss, list)).toBe(false)
+    }
+    for (const list of [[toss, sv, cp], [sv, cp, toss], [cp, sv, toss]]) {
+      expect(isManualBalance(sv, list)).toBe(true)
+      expect(isManualBalance(cp, list)).toBe(true)
+    }
+  })
+  it('농협은 계좌 알림뿐이라 월급 역할로만 고른다. 구분 글 없는 농협 파킹은 계좌 순서와 상관없이 손 잔액 계좌', () => {
+    const nh: Account = { ...acc('nh', 'salary'), bank: '농협' }
+    const pk: Account = { ...acc('pk', 'emergency'), bank: 'NH농협' }
+    expect(isManualBalance(pk, [nh, pk])).toBe(true)
+    expect(isManualBalance(pk, [pk, nh])).toBe(true)
+    // 농협 계좌가 파킹 하나뿐이면 농협 알림은 그 계좌로 간다
+    expect(isManualBalance(pk, [pk])).toBe(false)
+  })
+  it('기본 계좌의 커플통장은 손 잔액 뒤 커플 입금과 커플통장 지출로 잔액을 추정한다', () => {
+    const toss: Account = { ...acc('toss', 'living'), bank: '토스뱅크' }
+    const cp: Account = { ...acc('cp', 'couple', 100000, '2026-12-10T00:00:00Z'), bank: '토스뱅크' }
+    const dep = tx('2026-12-15', 'couple', 300000, { accountId: 'nh', toAccountId: 'cp', createdAt: '2026-12-15T01:00:00Z' })
+    const spend = tx('2026-12-16', null, 42000, { accountId: 'cp', merchant: '이마트', createdAt: '2026-12-16T01:00:00Z' })
+    expect(estimatedBalance(cp, [dep, spend], { categories: cats, accounts: [toss, cp] })).toEqual({ amount: 358000, estimated: true, since: 258000 })
+  })
+  it('받는 계좌 없이 손으로 적은 커플 입금도 장부의 넣은 돈과 추정 잔액에 똑같이 들어간다', () => {
+    const nh: Account = { ...acc('nh', 'salary'), bank: '농협' }
+    const toss: Account = { ...acc('toss', 'living'), bank: '토스뱅크' }
+    const cp: Account = { ...acc('cp', 'couple', 100000, '2026-12-10T00:00:00Z'), bank: '토스뱅크' }
+    const c = { categories: cats, accounts: [nh, toss, cp] }
+    const dep = tx('2026-12-15', 'couple', 50000, { accountId: 'nh', createdAt: '2026-12-15T01:00:00Z' })
+    const spend = tx('2026-12-16', null, 30000, { accountId: 'cp', merchant: '이마트', createdAt: '2026-12-16T01:00:00Z' })
+    const ledger = coupleLedger([dep, spend], c, 'cp', periodByKey('2026-12', 1), '2026-12-20')
+    expect(ledger).toMatchObject({ deposited: 50000, spent: 30000 })
+    expect(estimatedBalance(cp, [dep, spend], c)).toEqual({ amount: 100000 + ledger.deposited - ledger.spent, estimated: true, since: 20000 })
+  })
+})
+
+describe('쌓인 돈 추정(estimatedBalance)', () => {
+  const pk: Account = { ...acc('pk', 'emergency', 1000000, '2026-12-10T00:00:00Z'), bank: '' }
+  const t1 = tx('2026-12-15', null, 200000, { kind: 'transfer', accountId: 'nh', toAccountId: 'pk', createdAt: '2026-12-15T01:00:00Z' })
+  const t2 = tx('2026-12-16', 'event', 100000, { accountId: 'pk', createdAt: '2026-12-16T01:00:00Z' })
+  const t3 = tx('2026-12-09', null, 50000, { kind: 'transfer', accountId: 'nh', toAccountId: 'pk', createdAt: '2026-12-09T01:00:00Z' })
+  const t4 = tx('2026-12-17', null, 30000, { kind: 'transfer', accountId: 'pk', toAccountId: 'toss', canceledAt: '2026-12-17T02:00:00Z', createdAt: '2026-12-17T01:00:00Z' })
+  const t5 = tx('2026-12-18', null, 5000, { kind: 'income', accountId: 'pk', review: true, createdAt: '2026-12-18T01:00:00Z' })
+  const t6 = tx('2026-12-19', null, 1000, { kind: 'income', accountId: 'pk', createdAt: '2026-12-19T01:00:00Z' })
+
+  it('손 잔액 뒤에 기록된 들어온 돈은 더하고 나간 돈은 뺀다. 취소, 기준 전 기록, 확인 전 입금은 뺀다', () => {
+    expect(estimatedBalance(pk, [t1, t2, t3, t4, t5, t6], { categories: cats, accounts: [pk] })).toEqual({ amount: 1101000, estimated: true, since: 101000 })
+  })
+  it('기준 뒤 기록이 없으면 손 잔액 그대로, 추정 아님', () => {
+    expect(estimatedBalance(pk, [t3], { categories: cats, accounts: [pk] })).toEqual({ amount: 1000000, estimated: false, since: 0 })
+  })
+  it('잔액이 없으면 null', () => {
+    expect(estimatedBalance({ ...pk, balance: null, balanceAt: null }, [t1, t2], { categories: cats, accounts: [pk] })).toEqual({ amount: null, estimated: false, since: 0 })
+  })
+  it('알림 잔액 계좌는 추정하지 않고 저장 잔액 그대로', () => {
+    const toss: Account = { ...acc('toss', 'living', 500000, '2026-12-10T00:00:00Z'), bank: '토스뱅크' }
+    const move = tx('2026-12-15', null, 200000, { kind: 'transfer', accountId: 'nh', toAccountId: 'toss', createdAt: '2026-12-15T01:00:00Z' })
+    expect(estimatedBalance(toss, [move], { categories: cats, accounts: [toss] })).toEqual({ amount: 500000, estimated: false, since: 0 })
+  })
+})
+
+describe('순자산(netWorth)', () => {
+  it('숨기지 않은 계좌 중 커플을 빼고 더한다. 잔액 모르는 계좌는 세어 알려준다', () => {
+    const list: Account[] = [
+      { ...acc('nh', 'salary', 2000000, '2026-12-20T00:00:00Z'), bank: '농협' },
+      { ...acc('toss', 'living', 500000, '2026-12-20T00:00:00Z'), bank: '토스뱅크' },
+      { ...acc('cp', 'couple', 300000, '2026-12-20T00:00:00Z'), bank: '토스뱅크' },
+      { ...acc('pk', 'emergency', 1000000, '2026-12-10T00:00:00Z'), bank: '' },
+      { ...acc('sv', 'saving'), bank: '' },
+      { ...acc('old', 'saving', 900000, '2026-12-01T00:00:00Z'), archived: true },
+    ]
+    const txs = [
+      tx('2026-12-15', null, 200000, { kind: 'transfer', accountId: 'nh', toAccountId: 'pk', createdAt: '2026-12-15T01:00:00Z' }),
+      tx('2026-12-16', 'event', 100000, { accountId: 'pk', createdAt: '2026-12-16T01:00:00Z' }),
+      tx('2026-12-19', null, 1000, { kind: 'income', accountId: 'pk', createdAt: '2026-12-19T01:00:00Z' }),
+    ]
+    expect(netWorth(txs, { categories: cats, accounts: list })).toEqual({ total: 3601000, unknown: 1 })
+  })
+})
+
+describe('커플통장 장부(coupleLedger)', () => {
+  const p = periodByKey('2026-12', 1)
+  const today = '2026-12-20'
+  const c = { categories: cats, accounts: [acc('nh', 'salary'), acc('toss', 'living'), acc('cp', 'couple'), acc('pk', 'emergency')] }
+  const a = tx('2026-12-01', 'couple', 300000, { accountId: 'nh', toAccountId: 'cp', createdAt: '2026-12-01T01:00:00Z' })
+  const b = tx('2026-12-05', 'couple', 50000, { accountId: 'toss', createdAt: '2026-12-05T01:00:00Z' })
+  const cc = tx('2026-12-03', null, 42000, { accountId: 'cp', merchant: '이마트', createdAt: '2026-12-03T01:00:00Z' })
+  const d = tx('2026-12-10', 'food', 18000, { accountId: 'cp', merchant: '이마트', createdAt: '2026-12-10T01:00:00Z' })
+  const e = tx('2026-12-11', null, 9000, { accountId: 'cp', merchant: '스타벅스', canceledAt: '2026-12-11T02:00:00Z', createdAt: '2026-12-11T01:00:00Z' })
+  const f = tx('2026-12-12', null, 9000, { accountId: 'cp', merchant: '스타벅스', createdAt: '2026-12-12T01:00:00Z' })
+  const g = tx('2026-12-25', null, 30000, { accountId: 'cp', merchant: 'CGV', createdAt: '2026-12-20T01:00:00Z' })
+  const hh = tx('2026-11-30', null, 20000, { accountId: 'cp', createdAt: '2026-11-30T01:00:00Z' })
+  const txs = [a, b, cc, d, e, f, g, hh]
+
+  it('넣은 돈, 쓴 돈(취소·오늘 뒤·지난 기간 제외), 쓴 기록, 가게 순위', () => {
+    const r = coupleLedger(txs, c, 'cp', p, today)
+    expect(r.deposited).toBe(350000)
+    expect(r.spent).toBe(69000)
+    expect(r.rows.map((t) => t.id)).toEqual([f.id, d.id, cc.id])
+    expect(r.merchants).toEqual([
+      { merchant: '이마트', amount: 60000, count: 2 },
+      { merchant: '스타벅스', amount: 9000, count: 1 },
+    ])
+  })
+  it('커플통장 안 지출은 여전히 내 지출이 아니고, 넣은 돈만 커플 카테고리로 센다', () => {
+    expect(Object.fromEntries(spentByCategory(txs, c, p, today))).toEqual({ couple: 350000 })
+  })
+})
+
+describe('기록을 고칠 때 남길 받는 계좌(keptToAccount)', () => {
+  const c = { categories: cats, accounts: [acc('nh', 'salary'), acc('toss', 'living'), acc('cp', 'couple')] }
+  const dep = tx('2026-12-01', 'couple', 300000, { accountId: 'nh', toAccountId: 'cp' })
+  it('지출, 나간 계좌, 커플 카테고리가 그대로면 받는 계좌를 남긴다', () => {
+    expect(keptToAccount(dep, { kind: 'expense', accountId: 'nh', categoryId: 'couple' }, c)).toBe('cp')
+  })
+  it('카테고리를 바꾸거나, 수입으로 바꾸거나, 나간 계좌를 바꾸면 받는 계좌를 지운다', () => {
+    expect(keptToAccount(dep, { kind: 'expense', accountId: 'nh', categoryId: 'food' }, c)).toBeNull()
+    expect(keptToAccount(dep, { kind: 'income', accountId: 'nh', categoryId: null }, c)).toBeNull()
+    expect(keptToAccount(dep, { kind: 'expense', accountId: 'cp', categoryId: 'couple' }, c)).toBeNull()
+    expect(keptToAccount(dep, { kind: 'expense', accountId: 'toss', categoryId: 'couple' }, c)).toBeNull()
+  })
+  it('받는 계좌가 없던 기록이나 새 기록은 null', () => {
+    expect(keptToAccount(undefined, { kind: 'expense', accountId: 'nh', categoryId: 'couple' }, c)).toBeNull()
+    expect(keptToAccount({ ...dep, toAccountId: null }, { kind: 'expense', accountId: 'nh', categoryId: 'couple' }, c)).toBeNull()
+  })
+  it('카테고리를 바꿔 받는 계좌가 지워지면 커플 장부 넣은 돈에서 빠진다', () => {
+    const p = periodByKey('2026-12', 1)
+    const fixed = { ...dep, categoryId: 'food', toAccountId: keptToAccount(dep, { kind: 'expense', accountId: 'nh', categoryId: 'food' }, c) }
+    expect(coupleLedger([dep], c, 'cp', p, '2026-12-20').deposited).toBe(300000)
+    expect(coupleLedger([fixed], c, 'cp', p, '2026-12-20').deposited).toBe(0)
+  })
+})
+
+describe('가게 순위 공용 정렬(rankByMerchant)', () => {
+  it('가게 이름(앞뒤 공백 정리)으로 묶어 금액, 건수, 이름순', () => {
+    const rows = [
+      { t: tx('2026-12-01', null, 0, { merchant: '라' }), amount: 3000 },
+      { t: tx('2026-12-02', null, 0, { merchant: ' 나 ' }), amount: 2500 },
+      { t: tx('2026-12-03', null, 0, { merchant: '나' }), amount: 2500 },
+      { t: tx('2026-12-04', null, 0, { merchant: '가' }), amount: 5000 },
+      { t: tx('2026-12-05', null, 0, { merchant: '다' }), amount: 3000 },
+    ]
+    expect(rankByMerchant(rows).map((m) => [m.merchant, m.amount, m.count])).toEqual([
+      ['나', 5000, 2],
+      ['가', 5000, 1],
+      ['다', 3000, 1],
+      ['라', 3000, 1],
+    ])
+  })
+})
+
+const eventCats: Category[] = [
+  ...cats,
+  { id: 'event', householdId: h, groupKey: 'irregular', name: '경조사', sort: 0, archived: false },
+  { id: 'trip', householdId: h, groupKey: 'irregular', name: '여행', sort: 0, archived: false },
+]
+
+describe('경조사 카테고리(isEventCategory)', () => {
+  const cat = (groupKey: Category['groupKey'], name: string, archived = false): Category => ({ id: 'x', householdId: h, groupKey, name, sort: 0, archived })
+  it('비정기 묶음의 이름이 경조사인 카테고리. 숨긴 것도 포함', () => {
+    expect(isEventCategory(cat('irregular', '경조사'))).toBe(true)
+    expect(isEventCategory(cat('irregular', ' 경조사 '))).toBe(true)
+    expect(isEventCategory(cat('irregular', '경조사', true))).toBe(true)
+    expect(isEventCategory(cat('living', '경조사'))).toBe(false)
+    expect(isEventCategory(cat('irregular', '여행'))).toBe(false)
+  })
+})
+
+describe('올해 경조사(yearlyEvents)', () => {
+  const today = '2026-12-20'
+  it('이 계좌에서 올해 오늘까지 낸 경조사만, 날짜 내림차순', () => {
+    const r1 = tx('2026-03-01', 'event', 100000, { accountId: 'pk' })
+    const r2 = tx('2026-12-16', 'event', 50000, { accountId: 'pk' })
+    const txs = [
+      r1,
+      r2,
+      tx('2025-12-30', 'event', 70000, { accountId: 'pk' }),
+      tx('2026-05-05', 'trip', 300000, { accountId: 'pk' }),
+      tx('2026-06-06', 'event', 30000, { accountId: 'toss' }),
+      tx('2026-07-07', 'event', 40000, { accountId: 'pk', canceledAt: '2026-07-07T05:00:00Z' }),
+      tx('2026-12-28', 'event', 60000, { accountId: 'pk' }),
+    ]
+    const r = yearlyEvents(txs, eventCats, 'pk', today)
+    expect(r.total).toBe(150000)
+    expect(r.rows.map((t) => t.id)).toEqual([r2.id, r1.id])
+  })
+})
+
+describe('경조사는 오늘 쓸 돈과 생활비 분석에 들어가지 않는다', () => {
+  const p = periodByKey('2026-12', 1)
+  const today = '2026-12-22'
+  const at = '2026-12-22T03:00:00Z'
+  it('잔액 모드에 파킹 경조사를 넣어도 하루치, 쓴 돈, 생활비 분석 합계가 같다', () => {
+    const c = { ...withToss(95500, at), categories: eventCats }
+    const base = [tx(today, 'food', 4500, { source: 'notification' })]
+    const withEvent = [...base, tx(today, 'event', 100000, { accountId: 'park' })]
+    const pick = (x: ReturnType<typeof dailyAllowance>) => ({ spent: x.spent, perDay: x.perDay, todayLeft: x.todayLeft })
+    expect(pick(dailyAllowance(withEvent, c, budgets, p, today))).toEqual(pick(dailyAllowance(base, c, budgets, p, today)))
+    expect(livingAnalysis(withEvent, c, p, today).total).toBe(livingAnalysis(base, c, p, today).total)
+    expect(dailyAllowance(withEvent, c, budgets, p, today)).toMatchObject({ mode: 'balance', spent: 4500, perDay: 10000, todayLeft: 5500 })
   })
 })
