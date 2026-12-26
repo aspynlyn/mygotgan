@@ -112,9 +112,13 @@ export function transferredTo(txs: Tx[], p: Range, accountIds: Set<string>, excl
   return s
 }
 
-/** 기간 안에 저축·투자 계좌로 옮긴 돈. 보내는 계좌는 보지 않는다(비상금에서 적금으로 옮긴 돈도 센다). */
-export function savedIn(txs: Tx[], accounts: Account[], p: Period): number {
-  return transferredTo(txs, p, new Set(accounts.filter((a) => SAVING_ROLES.includes(a.role)).map((a) => a.id)))
+/**
+ * 범위 안에 모은 돈. 받는 계좌 역할이 비상금·적금·투자인 이동을 센다.
+ * 저축 계좌끼리 옮긴 돈(비상금에서 적금으로)은 세지 않는다. 숨긴 저축 계좌도 저축 계좌로 본다.
+ */
+export function savedIn(txs: Tx[], accounts: Account[], p: Range): number {
+  const saving = new Set(accounts.filter((a) => SAVING_ROLES.includes(a.role)).map((a) => a.id))
+  return transferredTo(txs, p, saving, saving)
 }
 
 export interface LivingBudget {
@@ -552,4 +556,110 @@ export function yearlyEvents(txs: Tx[], categories: Category[], accountId: strin
     )
     .sort((a, b) => (a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)))
   return { total: rows.reduce((s, t) => s + t.amount, 0), rows }
+}
+
+/** 정산에서 지출을 나누는 묶음. none 은 미분류(카테고리 없이 생활비 계좌가 아닌 곳에서 나간 돈, 지운 카테고리, 수입 카테고리) */
+export type SpendGroup = Exclude<GroupKey, 'income'> | 'none'
+export const SPEND_GROUPS: SpendGroup[] = ['living', 'fixed', 'couple', 'irregular', 'none']
+
+/**
+ * 지출의 묶음. 카테고리가 있으면 그 카테고리 묶음, 없으면 생활비 계좌에서 나간 돈만 생활비로 본다(isLivingSpend 와 같은 규칙).
+ * 커플통장에 넣은 돈은 늘 커플 카테고리 지출로 저장돼서 따로 보지 않는다(applyTransfer, 확인함의 내 계좌에서 온 돈, 서버 수집 모두).
+ */
+export function spendGroupOf(t: Tx, groups: Map<string, GroupKey>, roles: Map<string, AccountRole>): SpendGroup {
+  if (t.categoryId) {
+    const g = groups.get(t.categoryId)
+    return !g || g === 'income' ? 'none' : g
+  }
+  return t.accountId && roles.get(t.accountId) === 'living' ? 'living' : 'none'
+}
+
+/**
+ * 내 수입으로 세는 기록인가: 수입, 취소 아님, 확인 전 입금 아님, 더치페이로 받은 돈 아님(지출을 줄인다),
+ * 커플통장에 들어온 돈 아님(별도 장부).
+ */
+export function isMyIncome(t: Tx, roles: Map<string, AccountRole>): boolean {
+  if (t.kind !== 'income' || t.canceledAt || t.review || t.offsetOf) return false
+  return !(t.accountId && roles.get(t.accountId) === 'couple')
+}
+
+export interface PeriodSummary {
+  income: number
+  /** 내 지출(더치페이 뺀 금액, 예산 제외·확인 필요 포함). 기록 탭 쓴 돈과 같다 */
+  spent: number
+  /**
+   * 모은 돈 = 저축 계좌로 넣은 돈(savedIn). 저축 계좌끼리 옮긴 돈은 빼고, 0보다 작아지지 않는다.
+   * 저축 계좌에서 꺼낸 돈(다른 계좌로 옮긴 이동, 저축 계좌에서 바로 낸 지출)은 빼지 않는다.
+   */
+  saved: number
+  /** 저축 ÷ 수입(%, 반올림). 수입이 0이면 null */
+  savingRate: number | null
+  /** 수입 - 내 지출 - 저축. 음수일 수 있다 */
+  left: number
+  /** 내 지출 중 예산 제외 건 */
+  excluded: number
+  groups: Record<SpendGroup, { spent: number; excluded: number }>
+}
+
+const rate = (saved: number, income: number) => (income > 0 ? Math.round((saved / income) * 100) : null)
+
+/**
+ * 정산 요약. 기간 시작~countedUntil(기간 끝과 오늘 중 이른 날) 날짜의 기록만 센다. 아직 시작하지 않은 기간이면 null.
+ * 내 지출은 기록 탭 쓴 돈과 같은 규칙(isMySpend, 더치페이 차감, 예산 제외 포함)이다.
+ * 묶음별 예산 대비는 spent - excluded 로 본다(홈 예산 진행과 같다).
+ */
+export function periodSummary(txs: Tx[], ctx: Ctx, p: Period, todayStr: string): PeriodSummary | null {
+  if (todayStr < p.start) return null
+  const roles = roleOf(ctx.accounts)
+  const cats = groupOf(ctx.categories)
+  const until = countedUntil(p, todayStr)
+  const net = netAmounts(txs, until)
+  const groups = Object.fromEntries(SPEND_GROUPS.map((g) => [g, { spent: 0, excluded: 0 }])) as PeriodSummary['groups']
+  let income = 0
+  let spent = 0
+  let excluded = 0
+  for (const t of txs) {
+    if (!inPeriod(t, p) || t.date > until) continue
+    if (isMyIncome(t, roles)) income += t.amount
+    if (!isMySpend(t, roles)) continue
+    const n = net(t)
+    const g = groups[spendGroupOf(t, cats, roles)]
+    spent += n
+    g.spent += n
+    if (t.excluded) {
+      excluded += n
+      g.excluded += n
+    }
+  }
+  const saved = savedIn(txs, ctx.accounts, { start: p.start, end: until })
+  return { income, spent, saved, savingRate: rate(saved, income), left: income - spent - saved, excluded, groups }
+}
+
+export interface YearSummary {
+  /** 기간 키가 그해 1월~12월인 기간 12개. 아직 시작하지 않은 기간은 summary 가 null */
+  rows: { period: Period; summary: PeriodSummary | null }[]
+  total: { income: number; spent: number; saved: number; savingRate: number | null }
+  /** 묶음별 올해 지출 합계 */
+  groups: Record<SpendGroup, number>
+}
+
+/**
+ * 연간: 기간 키가 그해 1월~12월인 기간 12개. 예산, 정산, 기간 이름(PeriodNav)과 같은 키라 같은 기간을 같은 달로 부른다.
+ * 시작일이 16일 이상이면 1월 기간은 지난해 12월에 시작한다. 합계 저축률은 합계로 다시 계산한다.
+ */
+export function yearSummary(txs: Tx[], ctx: Ctx, startDay: number, year: number, todayStr: string): YearSummary {
+  const rows = Array.from({ length: 12 }, (_, i) => {
+    const period = periodByKey(ymd(year, i + 1, 1).slice(0, 7), startDay)
+    return { period, summary: periodSummary(txs, ctx, period, todayStr) }
+  })
+  const total = { income: 0, spent: 0, saved: 0 }
+  const groups = Object.fromEntries(SPEND_GROUPS.map((g) => [g, 0])) as Record<SpendGroup, number>
+  for (const { summary: s } of rows) {
+    if (!s) continue
+    total.income += s.income
+    total.spent += s.spent
+    total.saved += s.saved
+    for (const g of SPEND_GROUPS) groups[g] += s.groups[g].spent
+  }
+  return { rows, total: { ...total, savingRate: rate(total.saved, total.income) }, groups }
 }

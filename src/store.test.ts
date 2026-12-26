@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Account, Category, Snapshot, Tx } from './lib/types'
+import type { Account, Category, Member, Settlement, Snapshot, Tx } from './lib/types'
+import { periodByKey } from './lib/period'
 
 // #10 앱이 다시 보이면 데이터를 다시 불러온다. 계약: store 에 refresh(): Promise<boolean>(화면에 넣었으면 true, 실패·버림이면 false).
 // 로그인 상태(status 'ready' + user)일 때만 db.load 를 부르고, 받는 동안 status 를 바꾸지 않는다(화면 깜빡임 없음).
@@ -531,5 +532,74 @@ describe('store.setBalance', () => {
     expect(upsert).not.toHaveBeenCalled()
     // 다른 계좌는 그대로
     expect(useStore.getState().accounts!.find((a) => a.id === 'toss')).toEqual(accounts[1])
+  })
+})
+
+// 5번 묶음 정산 확정. 계약:
+// - confirmSettlement(p): settlements 에 { id, householdId, period: 기간 키(예산·PeriodNav 와 같다), memberId: 로그인한 본인, confirmedAt: 지금 ISO } 1행을 put 한다.
+//   같은 (period, 본인) 행이 이미 있으면 아무것도 안 한다. 금액은 저장하지 않는다.
+// - reopenSettlement(p): 그 기간 본인 행을 del 로 지운다. 다른 기간 행은 그대로.
+describe('정산 확정', () => {
+  const members: Member[] = [
+    { id: 'other', householdId: 'h', name: '짝꿍', kind: 'person', sort: 0, userId: null },
+    { id: 'me', householdId: 'h', name: '나', kind: 'person', sort: 1, userId: 'u' },
+  ]
+  const nov: Settlement = { id: 's-nov', householdId: 'h', period: '2026-11', memberId: 'me', confirmedAt: '2026-12-01T00:00:00.000Z' }
+  // 시작일 1: 기간 키와 시작 월이 같다
+  const dec = periodByKey('2026-12', 1)
+  const s = () => useStore.getState()
+  const rows = (period: string) => s().settlements!.filter((x) => x.period === period)
+
+  beforeEach(() => {
+    upsert.mockClear()
+    vi.mocked(db.remove).mockClear()
+    useStore.setState({ ...snap('처음'), members: [members[1]], settlements: [nov], user, status: 'ready', notice: null })
+  })
+
+  it('확정하면 본인 member_id 로 1행이 생기고 금액 칸은 없다', () => {
+    const before = Date.now()
+    s().confirmSettlement(dec)
+    const r = rows('2026-12')
+    expect(r).toHaveLength(1)
+    expect(r[0]).toMatchObject({ householdId: 'h', period: '2026-12', memberId: 'me' })
+    expect(typeof r[0].id).toBe('string')
+    expect(new Date(r[0].confirmedAt).toISOString()).toBe(r[0].confirmedAt)
+    expect(Date.parse(r[0].confirmedAt)).toBeGreaterThanOrEqual(before - 1000)
+    expect(Object.keys(r[0]).sort()).toEqual(['confirmedAt', 'householdId', 'id', 'memberId', 'period'])
+    expect(upsert).toHaveBeenCalledWith('settlements', [r[0]])
+  })
+
+  it('두 번 눌러도 1행이고 두 번째는 저장하지 않는다', () => {
+    s().confirmSettlement(dec)
+    s().confirmSettlement(dec)
+    expect(rows('2026-12')).toHaveLength(1)
+    expect(upsert).toHaveBeenCalledTimes(1)
+  })
+
+  it('다시 열기는 그 기간 행만 지우고 다른 기간 행은 남긴다', () => {
+    s().confirmSettlement(dec)
+    const id = rows('2026-12')[0].id
+    s().reopenSettlement(dec)
+    expect(rows('2026-12')).toHaveLength(0)
+    expect(s().settlements).toEqual([nov])
+    expect(db.remove).toHaveBeenCalledWith('settlements', [id])
+  })
+
+  it('구성원이 2명이어도 로그인한 본인 member_id 로만 확정한다', () => {
+    useStore.setState({ members })
+    s().confirmSettlement(dec)
+    expect(rows('2026-12').map((x) => x.memberId)).toEqual(['me'])
+  })
+
+  it('시작일 25면 시작 날짜의 연-월이 아니라 예산과 같은 기간 키로 저장하고 다시 열기도 그 키로 지운다', () => {
+    // 2026-12-25~2027-01-24 기간: 예산 키와 정산 period 모두 '2027-01'
+    const p = periodByKey('2027-01', 25)
+    expect(p.start).toBe('2026-12-25')
+    s().confirmSettlement(p)
+    expect(rows('2027-01')).toHaveLength(1)
+    expect(rows('2026-12')).toHaveLength(0)
+    s().reopenSettlement(p)
+    expect(rows('2027-01')).toHaveLength(0)
+    expect(s().settlements).toEqual([nov])
   })
 })

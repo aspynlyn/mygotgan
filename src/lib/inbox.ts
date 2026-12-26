@@ -65,6 +65,7 @@ export function inboxOptions(t: Tx, accounts: Account[]) {
  * 나간 돈 기록 안 함은 무시 규칙을 만든다. 무시 규칙은 이름이 들어 있기만 하면 맞아서 이름이 겹치는 다른 가게
  * 기록까지 지우므로, 화면에서는 이때만 자동 토글을 꺼 둔 채로 보여 준다.
  * 더치페이, 내 계좌에서 온 돈, 들어온 돈 기록 안 함은 규칙을 만들지 않는다.
+ * 내 계좌에서 온 돈이 커플통장에 들어온 것이면 이동이 아니라 보낸 계좌의 커플 지출로 남긴다(정산·기록 탭 합계에 커플로 잡히게).
  * 입금과 출금이 같은 키워드 칸을 같이 써서, 내 이름 규칙이 출금 이동 규칙을 덮어쓰지 않게 한다.
  */
 export function resolveInbox(t: Tx, choice: InboxChoice, ctx: Ctx, learn: boolean): InboxResult {
@@ -83,8 +84,11 @@ export function resolveInbox(t: Tx, choice: InboxChoice, ctx: Ctx, learn: boolea
     case 'dutch':
       return { tx: { ...t, offsetOf: choice.expenseId, categoryId: null, review: false }, rule: null }
     case 'fromMine':
+      // 보낸 계좌에서 입금 계좌로 옮긴 돈. 입금 계좌가 커플통장이면 applyTransfer 가 커플 카테고리 지출로 남긴다(넣는 순간 내 지출).
       return {
-        tx: { ...t, kind: 'transfer', accountId: choice.fromAccountId, toAccountId: t.accountId, categoryId: null, review: false },
+        tx: t.accountId
+          ? applyTransfer({ ...t, accountId: choice.fromAccountId }, t.accountId, ctx.accounts, ctx.categories)
+          : { ...t, kind: 'transfer', accountId: choice.fromAccountId, toAccountId: null, categoryId: null, review: false },
         rule: null,
       }
     case 'skip':
@@ -115,6 +119,8 @@ export interface MoveTwin {
  */
 export function moveTwin(txs: Tx[], t: Tx, choice: InboxChoice, ctx: Ctx): MoveTwin | null {
   if (choice.type === 'transfer' && t.kind !== 'income') {
+    // 커플통장으로 넣은 돈은 짝을 찾지 않는다. 커플통장 입금은 확인함에 오지 않아서(수집함에만 남음),
+    // 같은 날 같은 금액의 커플 지출은 대부분 따로 실제로 보낸 다른 출금이다.
     if (ctx.accounts.find((a) => a.id === choice.toAccountId)?.role === 'couple') return null
     // 확인 전 입금을 먼저 짝으로 잡는다. 같은 날 같은 금액을 두 번 옮겼을 때 앞서 만든 이동을 짝으로 잡으면 이동 하나가 사라진다.
     const dep = txs.find((x) => sameMove(t, x) && x.kind === 'income' && x.review && !x.offsetOf && x.accountId === choice.toAccountId)
@@ -128,7 +134,8 @@ export function moveTwin(txs: Tx[], t: Tx, choice: InboxChoice, ctx: Ctx): MoveT
     const near = (x: Tx) => sameMove(t, x) && x.accountId === choice.fromAccountId
     const out = txs.find((x) => near(x) && x.kind === 'expense' && x.review && x.payMethod === 'transfer' && !x.categoryId)
     if (out) return { other: out, put: [applyTransfer(out, to, ctx.accounts, ctx.categories)], remove: [t.id] }
-    const moved = txs.find((x) => near(x) && x.kind === 'transfer' && x.toAccountId === to)
+    // 커플통장으로 넣은 돈은 이동이 아니라 받는 계좌를 적은 커플 지출로 남아 있어서 그것도 같은 이동으로 본다.
+    const moved = txs.find((x) => near(x) && (x.kind === 'transfer' || x.kind === 'expense') && x.toAccountId === to)
     return moved ? { other: moved, put: [], remove: [t.id] } : null
   }
   return null
@@ -138,6 +145,7 @@ export function moveTwin(txs: Tx[], t: Tx, choice: InboxChoice, ctx: Ctx): MoveT
  * 하나만 남기기 토글의 처음 값. 반대쪽이 이미 기록한 이동이면(보낸 계좌, 받는 계좌, 날짜, 금액이 모두 같음) 켜 둔다.
  * 그대로 확인하면 같은 이동이 두 건 생겨 옮긴 돈(생활비로 옮긴 돈, 저축)이 두 배로 잡히기 때문이다.
  * 확인 전 입금과 확인 필요 출금끼리는 남이 보낸 같은 금액일 수 있어 꺼 둔다.
+ * 커플통장에 넣은 돈(받는 계좌를 적은 커플 지출)도 같은 날 같은 금액을 실제로 두 번 넣었을 수 있어 꺼 둔다.
  */
 export function mergeByDefault(twin: MoveTwin | null): boolean {
   return twin?.other.kind === 'transfer'
