@@ -114,11 +114,13 @@ export function transferredTo(txs: Tx[], p: Range, accountIds: Set<string>, excl
 
 /**
  * 범위 안에 모은 돈. 받는 계좌 역할이 비상금·적금·투자인 이동을 센다.
- * 저축 계좌끼리 옮긴 돈(비상금에서 적금으로)은 세지 않는다. 숨긴 저축 계좌도 저축 계좌로 본다.
+ * 저축 계좌끼리 옮긴 돈(비상금에서 적금으로)은 세지 않는다. 커플통장에서 옮긴 돈도 세지 않는다
+ * (커플통장은 별도 장부이고, 넣을 때 이미 커플 지출로 셌다). 숨긴 계좌도 역할로 본다.
  */
 export function savedIn(txs: Tx[], accounts: Account[], p: Range): number {
   const saving = new Set(accounts.filter((a) => SAVING_ROLES.includes(a.role)).map((a) => a.id))
-  return transferredTo(txs, p, saving, saving)
+  const couple = accounts.filter((a) => a.role === 'couple').map((a) => a.id)
+  return transferredTo(txs, p, saving, new Set([...saving, ...couple]))
 }
 
 export interface LivingBudget {
@@ -588,7 +590,7 @@ export interface PeriodSummary {
   /** 내 지출(더치페이 뺀 금액, 예산 제외·확인 필요 포함). 기록 탭 쓴 돈과 같다 */
   spent: number
   /**
-   * 모은 돈 = 저축 계좌로 넣은 돈(savedIn). 저축 계좌끼리 옮긴 돈은 빼고, 0보다 작아지지 않는다.
+   * 모은 돈 = 저축 계좌로 넣은 돈(savedIn). 저축 계좌끼리, 커플통장에서 옮긴 돈은 빼고, 0보다 작아지지 않는다.
    * 저축 계좌에서 꺼낸 돈(다른 계좌로 옮긴 이동, 저축 계좌에서 바로 낸 지출)은 빼지 않는다.
    */
   saved: number

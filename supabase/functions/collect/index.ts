@@ -4,10 +4,10 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { fetchAll } from '../../../src/lib/paging.ts'
 import { kstDate, periodOf } from '../../../src/lib/period.ts'
-import type { Account, Budget, Category, Tx } from '../../../src/lib/types.ts'
+import type { Account, AccountRole, Budget, Category, Tx } from '../../../src/lib/types.ts'
 import { alertFallbackRole, pickAccount } from '../_shared/accounts.ts'
-import { classifyChoices, classifyMessage, pickClassifyCategory } from '../_shared/classify.ts'
-import { balanceOverwriteFilter, MERGE_WINDOW_MS, pickMergeTarget, planDeposit, requestClock, withAlertBalance } from '../_shared/collect.ts'
+import { alreadyMessage, classifyChoices, classifyMessage, pickClassifyCategory, sameShopPending } from '../_shared/classify.ts'
+import { balanceOverwriteFilter, MERGE_WINDOW_MS, pickMergeTarget, planDeposit, requestClock, sameSender, withAlertBalance } from '../_shared/collect.ts'
 import { normalizeMerchant } from '../_shared/merchant.ts'
 import { paymentNotice } from '../_shared/notice.ts'
 import { parseNotification } from '../_shared/parse.ts'
@@ -222,14 +222,16 @@ Deno.serve(async (req) => {
       return json(200, { status: 'canceled', message: `${won(parsed.amount)}(${merchant}) 결제가 취소돼서 합계에서 뺐어요.` })
     }
 
-    // 입금: 같은 금액의 내 계좌 이동 반대편이면 먼저 합친다. 짝이 없을 때만 규칙(무시, 수입)을 본다.
+    // 입금: 같은 금액의 내 계좌 이동 반대편이면 먼저 합친다. 짝이 없을 때만 규칙(수입)을 본다.
     // 규칙에 안 걸린 생활비·월급 계좌 입금은 확인 필요 수입으로 기록하고 확인함에서 처리한다.
     if (parsed.kind === 'bank' && parsed.direction === 'in') {
       let pair: { id: string } | null = null
+      // 같은 금액·계좌·30분 안의 아직 안 합친 이동은 있는데 보낸 곳 이름만 안 맞은 경우
+      let nearPair = false
       if (account) {
         const { data: pairs, error } = await sb
           .from('transactions')
-          .select('id, created_at')
+          .select('id, created_at, merchant, account_id')
           .eq('household_id', hid)
           .eq('kind', 'transfer')
           .eq('to_account_id', account.id)
@@ -249,17 +251,25 @@ Deno.serve(async (req) => {
           if (markErr) throw markErr
           const idsWith = (status: string) => new Set((marks ?? []).filter((r) => r.status === status).map((r) => r.transaction_id as string))
           const recorded = idsWith('recorded')
+          const merged = idsWith('merged')
+          // 보낸 곳이 이동의 받는 곳(내 이름)이나 보낸 계좌 이름과 맞을 때만 짝으로 본다. 남이 보낸 같은 금액 입금을 합치지 않게.
+          const sender = normalizeMerchant(parsed.counterparty)
+          const fromName = (id: unknown) => accounts.find((a) => a.id === id)?.name ?? ''
           pair = pickMergeTarget(
-            pairs.filter((r) => recorded.has(r.id as string)).map((r) => ({ id: r.id as string, createdAt: r.created_at as string })),
-            idsWith('merged'),
+            pairs
+              .filter((r) => recorded.has(r.id as string) && sameSender(sender, [(r.merchant as string) ?? '', fromName(r.account_id)]))
+              .map((r) => ({ id: r.id as string, createdAt: r.created_at as string })),
+            merged,
           )
+          nearPair = !pair && pairs.some((r) => recorded.has(r.id as string) && !merged.has(r.id as string))
         }
       }
-      // 입금에는 수입 카테고리 규칙과 무시 규칙만 쓴다. 저장된 이름(정리한 이름)으로 만든 규칙도 걸리게 정리한 이름부터 맞춘다.
-      const rule = ruleForDirection(matchRule(normalizeMerchant(parsed.counterparty), rules) ?? matchRule(parsed.counterparty, rules), 'in', groups)
+      // 입금에는 수입 카테고리 규칙만 쓴다(무시 규칙은 나간 돈에만). 저장된 이름(정리한 이름)으로 만든 규칙도 걸리게 정리한 이름부터 맞춘다.
+      // 이름만 안 맞은 이동이 있으면 수입 규칙을 쓰지 않고 확인함으로 보낸다(이동과 수입으로 두 번 잡히지 않게).
+      const rule = nearPair ? null : ruleForDirection(matchRule(normalizeMerchant(parsed.counterparty), rules) ?? matchRule(parsed.counterparty, rules), 'in', groups)
       const plan = planDeposit({
         hasPair: !!pair,
-        rule: rule?.action === 'ignore' ? 'ignore' : rule ? 'income' : null,
+        rule: rule ? 'income' : null,
         role: account?.role ?? null,
         // 기본 계좌 그대로면 토스 생활비통장과 커플통장이 구분 글 없이 겹쳐서 커플통장 입금도 생활비로 잡힌다. 짐작이면 수집함에만 남긴다.
         accountGuessed,
@@ -267,10 +277,6 @@ Deno.serve(async (req) => {
       if (plan === 'merged') {
         await inbox('merged', pair!.id)
         return json(200, { status: 'merged' })
-      }
-      if (plan === 'ignored') {
-        await inbox('ignored')
-        return json(200, { status: 'ignored' })
       }
       if (plan === 'income') {
         const tx = await insertTx({
@@ -332,11 +338,12 @@ Deno.serve(async (req) => {
 
     // 이동 규칙으로 정한 이동인데 받는 계좌의 입금 알림이 먼저 와서 확인 전 입금으로 기록됐으면 그 입금을 지운다
     // (입금 쪽에서 이동을 찾아 합치는 것과 같은 짝, 순서만 반대). 확인 필요 출금은 짝을 찾지 않고 확인함에서 고른다.
+    // 입금의 보낸 곳이 이 출금의 받는 곳(내 이름)이나 보낸 계좌 이름과 맞을 때만 짝으로 본다.
     let twinId: string | null = null
     if (row.kind === 'transfer') {
       const { data: deps, error } = await sb
         .from('transactions')
-        .select('id')
+        .select('id, merchant')
         .eq('household_id', hid)
         .eq('kind', 'income')
         .eq('review', true)
@@ -346,9 +353,9 @@ Deno.serve(async (req) => {
         .eq('amount', parsed.amount)
         .gte('created_at', new Date(nowMs - MERGE_WINDOW_MS).toISOString())
         .order('created_at', { ascending: true })
-        .limit(1)
       if (error) throw error
-      if (deps?.length) twinId = deps[0].id as string
+      const twin = (deps ?? []).find((d) => sameSender((d.merchant as string) ?? '', [merchant, account?.name ?? '']))
+      if (twin) twinId = twin.id as string
     }
 
     const tx = await insertTx(row)
@@ -419,10 +426,20 @@ Deno.serve(async (req) => {
       .select('id, merchant')
     if (upErr) throw upErr
     if (!done?.length) {
-      const { data: found, error: findErr } = await sb.from('transactions').select('id').eq('id', transactionId).eq('household_id', hid).maybeSingle()
+      const { data: found, error: findErr } = await sb
+        .from('transactions')
+        .select('id, category_id, canceled_at, kind')
+        .eq('id', transactionId)
+        .eq('household_id', hid)
+        .maybeSingle()
       if (findErr) throw findErr
       if (!found) return json(404, { error: 'not found', message: '기록을 찾지 못했어요.' })
-      return json(200, { status: 'already', message: '이미 분류된 기록이에요.' })
+      const reason = alreadyMessage({
+        categoryId: found.category_id as string | null,
+        canceledAt: found.canceled_at as string | null,
+        kind: found.kind as string,
+      })
+      return json(200, { status: 'already', message: reason })
     }
 
     const merchant = ((done[0].merchant as string | null) ?? '').trim()
@@ -453,7 +470,52 @@ Deno.serve(async (req) => {
         else ruleSaved = true
       }
     }
-    return json(200, { status: 'classified', message: classifyMessage(cat.name, merchant, ruleSaved) })
+    // 규칙을 저장했으면 같은 가게의 확인함 지출에도 같은 카테고리를 넣는다(앱 확인함의 같은 곳 같이 처리와 같은 규칙).
+    // 반대쪽 규칙이라 저장하지 않았으면 다른 기록은 건드리지 않는다. 같은 가게 처리가 실패해도 이 기록은 분류됐으니 건수만 0으로 둔다.
+    let others = 0
+    if (ruleSaved) {
+      try {
+        others = await classifySameShop(merchant, cat.id)
+      } catch (e) {
+        console.error('same shop classify failed', e)
+      }
+    }
+    return json(200, { status: 'classified', message: classifyMessage(cat.name, merchant, ruleSaved, others) })
+  }
+
+  /** 같은 가게의 카테고리 없는 확인함 지출에 이 카테고리를 넣고 바꾼 건수를 돌려준다. 앱에서 먼저 고친 기록은 덮지 않는다. */
+  async function classifySameShop(keyword: string, categoryId: string): Promise<number> {
+    const [accRes, ruleRes, rows] = await Promise.all([
+      sb.from('accounts').select('id, role').eq('household_id', hid),
+      sb.from('rules').select('keyword').eq('household_id', hid),
+      fetchAll<Row>((from, to) =>
+        sb
+          .from('transactions')
+          .select('*')
+          .eq('household_id', hid)
+          .eq('kind', 'expense')
+          .is('category_id', null)
+          .is('canceled_at', null)
+          .order('id')
+          .range(from, to),
+      ),
+    ])
+    if (accRes.error) throw accRes.error
+    if (ruleRes.error) throw ruleRes.error
+    const roles = new Map((accRes.data ?? []).map((a) => [a.id as string, a.role as AccountRole]))
+    const rules = (ruleRes.data ?? []).map((r) => ({ keyword: r.keyword as string }))
+    const ids = sameShopPending(rows.map(toTx), roles, rules, keyword).map((t) => t.id)
+    if (!ids.length) return 0
+    const { data, error } = await sb
+      .from('transactions')
+      .update({ category_id: categoryId, review: false })
+      .in('id', ids)
+      .eq('household_id', hid)
+      .is('category_id', null)
+      .is('canceled_at', null)
+      .select('id')
+    if (error) throw error
+    return data?.length ?? 0
   }
 
   // created_at 은 이 요청 시각으로 넣는다(입금 알림을 합칠 이동을 30분 안에서 찾을 때 쓴다)

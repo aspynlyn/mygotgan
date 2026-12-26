@@ -1555,3 +1555,50 @@ describe('자주 쓰는 항목 이름이 갈리지 않을 때', () => {
     expect(labels.sort()).toEqual(['식비', '식비 2'])
   })
 })
+
+// 정리 묶음 6: 커플통장은 별도 장부라 커플통장에서 저축 계좌로 옮긴 돈은 저축에서 뺀다(넣을 때 이미 커플 지출로 셈).
+// savedIn = transferredTo(txs, p, 저축 계좌, 저축 계좌 ∪ 커플 계좌). 숨긴 계좌도 역할로 본다.
+describe('저축에서 커플통장에서 옮긴 돈 빼기(savedIn)', () => {
+  const p = periodByKey('2026-12', 1)
+  const sCats: Category[] = [...cats, { id: 'salary', householdId: h, groupKey: 'income', name: '월급', sort: 0, archived: false }]
+  const sAccounts = [acc('nh', 'salary'), acc('toss', 'living'), acc('moim', 'couple'), acc('park', 'emergency'), acc('dep', 'saving')]
+  const sCtx = { categories: sCats, accounts: sAccounts }
+  const moves = [
+    tx('2026-12-02', null, 100000, { kind: 'transfer', accountId: 'toss', toAccountId: 'park' }),
+    tx('2026-12-03', null, 50000, { kind: 'transfer', accountId: 'moim', toAccountId: 'park' }),
+    tx('2026-12-04', null, 30000, { kind: 'transfer', accountId: 'park', toAccountId: 'dep' }),
+  ]
+
+  it('생활비→비상금 100,000, 커플→비상금 50,000, 비상금→적금 30,000 이면 100,000', () => {
+    expect(savedIn(moves, sAccounts, p)).toBe(100000)
+  })
+  it('숨긴 커플통장에서 옮긴 돈도 뺀다', () => {
+    const hidden = sAccounts.map((a) => (a.id === 'moim' ? { ...a, archived: true } : a))
+    expect(savedIn(moves, hidden, p)).toBe(100000)
+  })
+  it('정산 요약의 저축과 남은 돈도 같은 규칙', () => {
+    const txs = [tx('2026-12-01', 'salary', 1000000, { kind: 'income', accountId: 'nh' }), ...moves]
+    expect(periodSummary(txs, sCtx, p, '2026-12-31')).toMatchObject({ income: 1000000, spent: 0, saved: 100000, savingRate: 10, left: 900000 })
+  })
+})
+
+// 정리 묶음 9(현재 동작 고정, DESIGN.md 4장 한계 문장의 근거). 코드는 바꾸지 않는다.
+// 농협(월급 계좌)으로 받은 더치페이를 오늘 토스에서 낸 지출에 연결하면, 오늘 쓴 돈과 하루치에 되돌리는 금액에서 같이 빠진다.
+describe('농협으로 받은 더치페이와 오늘 쓸 돈(한계)', () => {
+  const p = periodByKey('2026-12', 1)
+  const today = '2026-12-22' // 오늘 포함 남은 날 10일
+  const at = '2026-12-22T03:00:00Z'
+  const meal = tx(today, 'food', 30000, { source: 'notification' })
+  const back = tx(today, null, 15000, { kind: 'income', accountId: 'nh', offsetOf: meal.id, payMethod: 'transfer' })
+
+  it('더치페이가 있으면 하루치 8,500, 오늘 쓴 돈 15,000, 오늘 쓸 돈 -6,500', () => {
+    expect(dailyAllowance([meal, back], withToss(70000, at), budgets, p, today)).toMatchObject({
+      mode: 'balance', perDay: 8500, spentToday: 15000, todayLeft: -6500,
+    })
+  })
+  it('더치페이가 없으면 하루치 10,000, 오늘 쓸 돈 -20,000(오늘 쓸 돈은 낮아지지 않는다)', () => {
+    expect(dailyAllowance([meal], withToss(70000, at), budgets, p, today)).toMatchObject({
+      mode: 'balance', perDay: 10000, spentToday: 30000, todayLeft: -20000,
+    })
+  })
+})
