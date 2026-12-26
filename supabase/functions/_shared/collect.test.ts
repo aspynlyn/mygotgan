@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { Account } from '../../../src/lib/types'
 import * as collect from './collect'
-import { balanceOverwriteFilter, pickMergeTarget, planDeposit, requestClock, withAlertBalance } from './collect'
+import { balanceOverwriteFilter, pickMergeTarget, planDeposit, requestClock, sameSender, withAlertBalance } from './collect'
 
 // collect/index.ts 에서 뺀 순수 계산. 계약:
 // - requestClock(nowMs): 한 요청에서 한 번만 부르고, 거래 날짜·잔액 시각·기간 계산에 같이 쓴다(#18).
@@ -12,6 +12,9 @@ import { balanceOverwriteFilter, pickMergeTarget, planDeposit, requestClock, wit
 // - balanceOverwriteFilter(at): 잔액 UPDATE 에 붙이는 PostgREST or 조건.
 //   저장된 balance_at 이 null 이거나 이 요청 시각보다 오래됐을 때만 덮어쓴다(늦게 끝난 옛 요청이 최신 잔액을 덮지 않게).
 // - planDeposit / pickMergeTarget: 입금 처리 순서와 합칠 이동 고르기.
+// - sameSender(sender, names): 정리 묶음 3. 띄어쓰기를 지우고 소문자로 바꾼 뒤, sender 가 비어 있지 않고
+//   names 중 비어 있지 않은 이름 하나와 한쪽이 다른 쪽을 품으면 true. 이동 짝(출금 ↔ 확인 전 입금)을 지을 때
+//   입금의 보낸 곳이 출금의 받는 곳 또는 보낸 계좌 이름과 맞는지 본다.
 
 const acc = (id: string, balance: number | null, balanceAt: string | null): Account => ({
   id, householdId: 'h', memberId: 'm', name: id, role: 'living', bank: '', matchText: '', balance, balanceAt, sort: 0, archived: false, createdAt: '',
@@ -70,12 +73,10 @@ describe('planDeposit: 입금 처리 순서', () => {
   // 짝 없고 규칙에도 안 걸린 생활비·월급 계좌 입금은 확인 필요 수입 거래로 만든다('review'). 그 밖(계좌 모름, 커플 등)은 지금처럼 'deposit'.
   it('같은 금액 이동 짝이 있으면 수입 규칙보다 먼저 합친다(이체가 수입으로 두 번 잡히지 않게)', () => {
     expect(planDeposit({ hasPair: true, rule: 'income', role: 'living' })).toBe('merged')
-    expect(planDeposit({ hasPair: true, rule: 'ignore', role: 'living' })).toBe('merged')
     expect(planDeposit({ hasPair: true, rule: null, role: 'salary' })).toBe('merged')
   })
 
   it('짝이 없을 때만 규칙을 본다', () => {
-    expect(planDeposit({ hasPair: false, rule: 'ignore', role: 'living' })).toBe('ignored')
     expect(planDeposit({ hasPair: false, rule: 'income', role: 'couple' })).toBe('income')
     expect(planDeposit({ hasPair: false, rule: 'income', role: null })).toBe('income')
   })
@@ -89,6 +90,14 @@ describe('planDeposit: 입금 처리 순서', () => {
     expect(planDeposit({ hasPair: false, rule: null, role: 'couple' })).toBe('deposit')
     expect(planDeposit({ hasPair: false, rule: null, role: 'emergency' })).toBe('deposit')
     expect(planDeposit({ hasPair: false, rule: null, role: null })).toBe('deposit')
+  })
+
+  it("정리 묶음 2: 'ignored' 결과는 없다(무시 규칙은 입금에 쓰지 않는다)", () => {
+    const rules: ('income' | null)[] = ['income', null]
+    const roles = ['living', 'salary', 'couple', 'emergency', null] as const
+    for (const rule of rules) for (const role of roles) for (const hasPair of [true, false]) for (const accountGuessed of [true, false]) {
+      expect(planDeposit({ hasPair, rule, role, accountGuessed })).not.toBe('ignored')
+    }
   })
 
   it('계좌를 역할로 짐작했으면(구분 글 없는 같은 은행 계좌가 여럿) 확인 필요로 만들지 않는다', () => {
@@ -134,5 +143,33 @@ describe('없앤 짝 맞추기 장치', () => {
     for (const name of ['findPriorDeposit', 'findPriorIncome', 'alignTransfersToDeposits', 'applyBalanceUpdate', 'balanceUpdateError']) {
       expect(collect).not.toHaveProperty(name)
     }
+  })
+})
+
+describe('sameSender: 이동 짝은 보낸 곳 이름이 맞을 때만(정리 묶음 3)', () => {
+  const names = ['홍길동', '농협 월급통장']
+  it('받는 곳(내 이름)이나 보낸 계좌 이름과 겹치면 true', () => {
+    expect(sameSender('홍길동', names)).toBe(true)
+    expect(sameSender('홍길동', ['토스 홍길동'])).toBe(true)
+    expect(sameSender('파킹 통장', ['홍길동', '파킹통장'])).toBe(true)
+    expect(sameSender('HONG', ['hong'])).toBe(true)
+  })
+  it('다른 사람이거나 이름이 비면 false', () => {
+    expect(sameSender('김철수', names)).toBe(false)
+    expect(sameSender('', ['홍길동'])).toBe(false)
+    expect(sameSender('홍길동', ['', ''])).toBe(false)
+    expect(sameSender('  ', ['홍길동'])).toBe(false)
+  })
+})
+
+describe('collect/index.ts 입금 분기 정리(정리 묶음 2, 3)', () => {
+  const src = readFileSync(new URL('../collect/index.ts', import.meta.url), 'utf8')
+  it("입금 분기에 'ignored' plan 이 없고 규칙은 수입만 넘긴다", () => {
+    expect(src).not.toContain("plan === 'ignored'")
+    expect(src).toContain("rule: rule ? 'income' : null")
+  })
+  it('이동 짝 두 곳(출금이 입금을 지울 때, 입금이 이동에 합쳐질 때) 모두 sameSender 로 보낸 곳을 본다', () => {
+    expect(src).toContain('sameSender')
+    expect(src.split('sameSender(').length - 1).toBeGreaterThanOrEqual(2)
   })
 })

@@ -58,7 +58,12 @@ export function Settlement({
               className="flex h-12 items-center justify-between rounded-field bg-card px-4 text-[15px] font-semibold text-ink"
             >
               <span>이 기간에 확인할 기록 {inboxCount}건</span>
-              <span className="text-[13px] text-sub">먼저 정리하면 정확해요</span>
+              <span className="flex items-center gap-1 text-[13px] text-sub">
+                먼저 정리하면 정확해요
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9 5l7 7-7 7" />
+                </svg>
+              </span>
             </button>
           )}
 

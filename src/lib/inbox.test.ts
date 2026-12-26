@@ -19,6 +19,7 @@ import type { Account, Category, Tx } from './types'
 //   fromAccounts: 숨기지 않은 계좌 중 입금 계좌 뺀 것(sort 순).
 // - dutchCandidates(txs, deposit, ctx, startDay): 내 지출(isMySpend)이고 입금 날짜의 예산 기간 안이고 입금 날짜 이전(같은 날 포함)인 지출.
 //   date 내림차순, 같은 날이면 createdAt 내림차순.
+//   정리 묶음: 남은 금액 netAmounts(txs)(t) 가 입금 금액 이상인 것만(같으면 고를 수 있다).
 // - applyTransfer 는 store.ts 에서 이리로 옮긴다(store 는 다시 내보낸다).
 
 const h = 'h'
@@ -161,6 +162,40 @@ describe('dutchCandidates: 더치페이를 연결할 지출', () => {
     const d25 = tx('d25', { date: '2026-11-25', categoryId: 'food' })
     const d24 = tx('d24', { date: '2026-11-24', categoryId: 'food' })
     expect(dutchCandidates([d25, d24], deposit, ctx, 25).map((t) => t.id)).toEqual(['d25'])
+  })
+
+  // 정리 묶음 1: 남은 금액(netAmounts, 지출 - 확인한 더치페이)이 받은 돈보다 작은 지출은 후보에서 뺀다. 같으면 고를 수 있다.
+  describe('남은 금액이 받은 돈 이상인 지출만', () => {
+    const e1 = tx('e1', { date: '2026-12-19', categoryId: 'food', amount: 30000 })
+    const d0 = tx('d0', { date: '2026-12-19', kind: 'income', offsetOf: 'e1', amount: 15000, review: false })
+    const dep = (amount: number) => tx('newDep', { kind: 'income', date: '2026-12-20', review: true, amount })
+
+    it('확인한 더치페이 15,000이 걸린 30,000 지출: 20,000은 못 고르고 15,000·10,000은 고른다', () => {
+      expect(dutchCandidates([e1, d0, dep(20000)], dep(20000), ctx, 1).map((t) => t.id)).toEqual([])
+      expect(dutchCandidates([e1, d0, dep(15000)], dep(15000), ctx, 1).map((t) => t.id)).toEqual(['e1'])
+      expect(dutchCandidates([e1, d0, dep(10000)], dep(10000), ctx, 1).map((t) => t.id)).toEqual(['e1'])
+    })
+    it('확인 전이거나 취소된 더치페이는 남은 금액에서 빼지 않는다', () => {
+      const pending = { ...d0, review: true }
+      const canceled = { ...d0, canceledAt: '2026-12-19T05:00:00Z' }
+      expect(dutchCandidates([e1, pending, dep(20000)], dep(20000), ctx, 1).map((t) => t.id)).toEqual(['e1'])
+      expect(dutchCandidates([e1, canceled, dep(20000)], dep(20000), ctx, 1).map((t) => t.id)).toEqual(['e1'])
+    })
+    it('이미 다 연결된 지출(남은 금액 0)은 1원 입금에도 없다', () => {
+      const e2 = tx('e2', { date: '2026-12-18', categoryId: 'food', amount: 20000 })
+      const d2 = tx('d2', { date: '2026-12-18', kind: 'income', offsetOf: 'e2', amount: 20000 })
+      expect(dutchCandidates([e1, e2, d2, dep(1)], dep(1), ctx, 1).map((t) => t.id)).toEqual(['e1'])
+    })
+    it('기존 조건과 정렬은 그대로(받은 돈이 작으면 지금과 같은 목록)', () => {
+      const sameA = tx('sameA', { date: '2026-12-20', categoryId: 'food', createdAt: '2026-12-20T01:00:00.000Z' })
+      const sameB = tx('sameB', { date: '2026-12-20', categoryId: 'food', createdAt: '2026-12-20T05:00:00.000Z' })
+      const later = tx('later', { date: '2026-12-21', categoryId: 'food' })
+      const uncat = tx('uncat', { date: '2026-12-15' })
+      const nhOut = tx('nhOut', { date: '2026-12-15', accountId: 'nh', payMethod: 'transfer', review: true, categoryId: 'food' })
+      const prev = tx('prev', { date: '2026-11-30', categoryId: 'food' })
+      const all = [e1, d0, sameA, sameB, later, uncat, nhOut, prev, dep(5000)]
+      expect(dutchCandidates(all, dep(5000), ctx, 1).map((t) => t.id)).toEqual(['sameB', 'sameA', 'e1'])
+    })
   })
 })
 

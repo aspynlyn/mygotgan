@@ -102,7 +102,9 @@ export class SupabaseAdapter implements DataAdapter {
     if (!rows.length) return
     // 계좌 잔액은 알림(collect)이 더 새 값을 저장했을 수 있어서, 앱이 들고 있던 옛 잔액으로 덮어쓰지 않는다.
     const body = rows.map(toRow).map((r) => (table === 'accounts' ? withoutBalance(r) : r))
-    const { error } = await this.sb.from(table).upsert(body)
+    // 정산 확정은 다른 기기에서 먼저 같은 기간·구성원 줄을 만들었을 수 있어서, 그 줄을 덮어 같은 줄로 쓴다.
+    const opts = table === 'settlements' ? { onConflict: 'household_id,period,member_id' } : undefined
+    const { error } = await this.sb.from(table).upsert(body, opts)
     if (error) throw error
   }
   async setBalance(id: string, balance: number, at: string) {

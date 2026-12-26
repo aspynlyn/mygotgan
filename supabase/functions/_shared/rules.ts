@@ -29,11 +29,12 @@ export interface DirectedRule extends RuleLike {
 /**
  * 고른 규칙을 이 방향(out: 출금·카드, in: 입금)에 써도 되는지. 못 쓰면 null.
  * 입금과 출금이 같은 키워드 칸을 같이 써서, 수입 규칙이 지출에 붙거나 지출·이동 규칙이 입금에 붙지 않게 한다.
- * 출금: 수입 카테고리 규칙만 뺀다. 입금: 수입 카테고리 규칙과 무시 규칙만 쓴다.
+ * 출금: 수입 카테고리 규칙만 뺀다. 입금: 수입 카테고리 규칙만 쓴다.
+ * 무시 규칙은 나간 돈에만 쓴다. 확인함에서 나간 돈을 기록 안 함으로 고르면 받는 사람 이름으로 무시 규칙이 생기는데,
+ * 입금에도 쓰면 그 사람이 보낸 더치페이 입금까지 말없이 버려진다(ruleSide 에서 무시를 out 으로 보는 것과 같다).
  */
 export function ruleForDirection<R extends DirectedRule>(rule: R | null, dir: 'out' | 'in', groups: Map<string, GroupKey>): R | null {
   if (!rule) return null
-  if (rule.action === 'ignore') return rule
   const income = rule.action === 'category' && !!rule.categoryId && groups.get(rule.categoryId) === 'income'
   if (dir === 'out') return income ? null : rule
   return income ? rule : null
