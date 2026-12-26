@@ -16,6 +16,9 @@ import {
   spendGroupOf,
   yearSummary,
   estimatedBalance,
+  FREQUENT_DAYS,
+  FREQUENT_LIMIT,
+  frequentItems,
   isEventCategory,
   isManualBalance,
   keptToAccount,
@@ -1356,5 +1359,199 @@ describe('정산 요약(periodSummary)', () => {
       expect(y27.rows[0].summary!.spent).toBe(10000)
       expect(yearSummary(txs, sCtx, 25, 2026, '2027-03-10').total.spent).toBe(0)
     })
+  })
+})
+
+describe('자주 쓰는 항목(frequentItems)', () => {
+  const today = '2026-12-26'
+  const named = (id: string, name: string, role: Account['role'], archived = false): Account => ({ ...acc(id, role), name, archived })
+  const fCtx = {
+    categories: [
+      { id: 'food', householdId: h, groupKey: 'living', name: '식비', sort: 0, archived: false },
+      { id: 'cafe', householdId: h, groupKey: 'living', name: '카페', sort: 0, archived: false },
+      { id: 'gone', householdId: h, groupKey: 'living', name: '지운카테', sort: 0, archived: true },
+      { id: 'salary', householdId: h, groupKey: 'income', name: '월급', sort: 0, archived: false },
+      // 기본 카테고리처럼 생활 기타와 고정 기타, 커플 계좌와 이름이 같은 커플 카테고리
+      { id: 'etcL', householdId: h, groupKey: 'living', name: '기타', sort: 0, archived: false },
+      { id: 'etcF', householdId: h, groupKey: 'fixed', name: '기타', sort: 0, archived: false },
+      { id: 'coupleCat', householdId: h, groupKey: 'couple', name: '커플통장', sort: 0, archived: false },
+    ] as Category[],
+    accounts: [named('toss', '토스', 'living'), named('nh', '농협', 'salary'), named('moim', '커플통장', 'couple'), named('old', '숨긴', 'living', true)],
+  }
+  /** 손 입력 지출. 기본은 식비/토스 */
+  const m = (date: string, memo: string, amount: number, more: Partial<Tx> = {}) =>
+    baseTx(date, 'food', amount, { memo, ...more })
+  const run = (txs: Tx[]) => frequentItems(txs, fCtx, today)
+
+  it('기간 90일, 최대 6개', () => {
+    expect(FREQUENT_DAYS).toBe(90)
+    expect(FREQUENT_LIMIT).toBe(6)
+  })
+
+  it('같은 묶음 3건은 1개로, 금액은 가장 최근 기록', () => {
+    const r = run([m('2026-12-01', '점심', 9000), m('2026-12-20', '점심', 9500), m('2026-12-10', '점심', 8000)])
+    expect(r).toHaveLength(1)
+    expect(r[0]).toMatchObject({ label: '점심', amount: 9500, count: 3, groupKey: 'living', categoryId: 'food', accountId: 'toss', memo: '점심' })
+    expect(r[0].key).toBe('food|toss|점심')
+  })
+
+  it('기록이 없으면 빈 배열', () => {
+    expect(run([])).toEqual([])
+  })
+
+  it('알림으로 들어온 기록만 있으면 빈 배열', () => {
+    expect(run([m('2026-12-20', '점심', 9000, { source: 'notification' }), m('2026-12-21', '점심', 9000, { source: 'notification' })])).toEqual([])
+  })
+
+  it('오늘 포함 90일: 9-28 은 넣고 9-27 은 뺀다', () => {
+    // 9-28 ~ 12-26 이 오늘 포함 90일이다
+    expect(run([m('2026-09-28', '점심', 9000)])).toHaveLength(1)
+    expect(run([m('2026-09-27', '점심', 9000)])).toEqual([])
+  })
+
+  it('앞날짜로 적은 기록도 넣는다', () => {
+    expect(run([m('2026-12-30', '점심', 9000)])).toHaveLength(1)
+  })
+
+  it('취소된 기록과 확인 전 기록은 뺀다', () => {
+    expect(run([m('2026-12-20', '점심', 9000, { canceledAt: '2026-12-20T03:00:00Z' })])).toEqual([])
+    expect(run([m('2026-12-20', '점심', 9000, { review: true })])).toEqual([])
+  })
+
+  it('손 입력 수입과 이동은 뺀다', () => {
+    expect(run([baseTx('2026-12-20', 'salary', 3000000, { kind: 'income', accountId: 'nh', memo: '월급' })])).toEqual([])
+    expect(run([baseTx('2026-12-20', null, 100000, { kind: 'transfer', accountId: 'nh', toAccountId: 'toss', memo: '생활비' })])).toEqual([])
+  })
+
+  it('숨긴 계좌, 지운 카테고리, 없는 카테고리 id 는 뺀다', () => {
+    expect(run([m('2026-12-20', '점심', 9000, { accountId: 'old' })])).toEqual([])
+    expect(run([baseTx('2026-12-20', 'gone', 9000, { memo: '점심' })])).toEqual([])
+    expect(run([baseTx('2026-12-20', 'nope', 9000, { memo: '점심' })])).toEqual([])
+  })
+
+  it('수입 카테고리가 붙은 지출은 뺀다', () => {
+    expect(run([baseTx('2026-12-20', 'salary', 9000, { memo: '점심' })])).toEqual([])
+  })
+
+  it('카테고리 없음: 생활비 계좌면 빼고, 커플통장 계좌면 넣는다', () => {
+    expect(run([baseTx('2026-12-20', null, 9000, { accountId: 'toss' })])).toEqual([])
+    const r = run([baseTx('2026-12-20', null, 30000, { accountId: 'moim' })])
+    expect(r).toHaveLength(1)
+    expect(r[0]).toMatchObject({ groupKey: 'living', categoryId: null, accountId: 'moim', label: '커플통장에서 쓴 돈', amount: 30000 })
+  })
+
+  it('계좌 없음 + 식비는 넣는다', () => {
+    const r = run([m('2026-12-20', '점심', 9000, { accountId: null })])
+    expect(r).toHaveLength(1)
+    expect(r[0]).toMatchObject({ accountId: null, categoryId: 'food', label: '점심' })
+  })
+
+  it('많이 쓴 순: A 2건, B 3건이면 B 가 앞', () => {
+    const r = run([
+      m('2026-12-24', 'A', 1000), m('2026-12-25', 'A', 1000),
+      m('2026-12-01', 'B', 2000), m('2026-12-02', 'B', 2000), m('2026-12-03', 'B', 2000),
+    ])
+    expect(r.map((i) => i.memo)).toEqual(['B', 'A'])
+  })
+
+  it('횟수가 같으면 가장 최근 기록이 늦은 쪽이 앞', () => {
+    const r = run([m('2026-12-10', 'A', 1000), m('2026-12-01', 'B', 2000), m('2026-12-20', 'B', 2000), m('2026-12-15', 'A', 1000)])
+    expect(r.map((i) => i.memo)).toEqual(['B', 'A'])
+  })
+
+  it('서로 다른 묶음 8개면 6개만', () => {
+    const txs = Array.from({ length: 8 }, (_, i) => m(`2026-12-${String(10 + i)}`, `항목${i}`, 1000 + i))
+    expect(run(txs)).toHaveLength(6)
+  })
+
+  it('같은 날 2건이면 createdAt 이 늦은 기록의 금액', () => {
+    const r = run([
+      m('2026-12-20', '점심', 7000, { createdAt: '2026-12-20T05:00:00Z' }),
+      m('2026-12-20', '점심', 8000, { createdAt: '2026-12-20T01:00:00Z' }),
+    ])
+    expect(r[0].amount).toBe(7000)
+  })
+
+  it('결제수단은 가장 최근 기록 값', () => {
+    const r = run([m('2026-12-01', '점심', 9000, { payMethod: 'card' }), m('2026-12-20', '점심', 9000, { payMethod: 'cash' })])
+    expect(r[0].payMethod).toBe('cash')
+  })
+
+  it("메모 ' 점심 ' 과 '점심' 은 같은 묶음", () => {
+    const r = run([m('2026-12-01', ' 점심 ', 9000), m('2026-12-20', '점심', 9500)])
+    expect(r).toHaveLength(1)
+    expect(r[0]).toMatchObject({ memo: '점심', count: 2, label: '점심' })
+  })
+
+  it('같은 메모가 카테고리만 다르면 카테고리 이름으로 구분', () => {
+    const r = run([m('2026-12-20', '점심', 9000), m('2026-12-21', '점심', 5000, { categoryId: 'cafe' })])
+    expect(r.map((i) => i.label).sort()).toEqual(['점심 · 식비', '점심 · 카페'])
+  })
+
+  it('같은 메모·카테고리가 계좌만 다르면 계좌 이름으로 구분', () => {
+    const r = run([m('2026-12-20', '점심', 9000), m('2026-12-21', '점심', 9000, { accountId: 'nh' })])
+    expect(r.map((i) => i.label).sort()).toEqual(['점심 · 농협', '점심 · 토스'])
+  })
+
+  it('메모 없는 식비/토스는 카테고리 이름', () => {
+    expect(run([m('2026-12-20', '', 9000)])[0].label).toBe('식비')
+  })
+
+  it('카테고리 이름이 같으면(생활 기타, 고정 기타) 묶음 이름까지 붙여 구분', () => {
+    const r = run([m('2026-12-20', '점심', 9000, { categoryId: 'etcL' }), m('2026-12-21', '점심', 9000, { categoryId: 'etcF' })])
+    expect(r.map((i) => i.label).sort()).toEqual(['점심 · 고정비 기타', '점심 · 생활비 기타'])
+  })
+
+  it('카테고리 2개 x 계좌 2개면 카테고리와 계좌 이름을 함께 붙인다', () => {
+    const r = run([
+      m('2026-12-20', '점심', 9000),
+      m('2026-12-20', '점심', 9000, { accountId: 'nh' }),
+      m('2026-12-20', '점심', 5000, { categoryId: 'cafe' }),
+      m('2026-12-20', '점심', 5000, { categoryId: 'cafe', accountId: 'nh' }),
+    ])
+    expect(r.map((i) => i.label).sort()).toEqual(['점심 · 식비 · 농협', '점심 · 식비 · 토스', '점심 · 카페 · 농협', '점심 · 카페 · 토스'])
+  })
+
+  it('커플통장 입금과 커플통장 안 지출은 이름이 다르다', () => {
+    const r = run([baseTx('2026-12-20', 'coupleCat', 300000), baseTx('2026-12-21', null, 30000, { accountId: 'moim' })])
+    expect(r.map((i) => i.label).sort()).toEqual(['커플통장', '커플통장에서 쓴 돈'])
+  })
+
+  it('메모가 같아도 커플통장 안 지출은 구분된다', () => {
+    const r = run([m('2026-12-20', '점심', 9000), m('2026-12-21', '점심', 20000, { categoryId: null, accountId: 'moim' })])
+    expect(r.map((i) => i.label).sort()).toEqual(['점심 · 식비', '점심 · 커플통장에서 쓴 돈'])
+  })
+
+  it('계좌·카테고리 이름까지 같아도 라벨은 겹치지 않는다', () => {
+    const ctx = { ...fCtx, accounts: [...fCtx.accounts, named('toss2', '토스', 'living')] }
+    const r = frequentItems([m('2026-12-20', '점심', 9000), m('2026-12-21', '점심', 9000, { accountId: 'toss2' })], ctx, today)
+    expect(new Set(r.map((i) => i.label)).size).toBe(2)
+  })
+
+  it('라벨 구분은 6개로 자른 뒤 결과 안에서만 따진다', () => {
+    const txs: Tx[] = []
+    // 2건씩 쓴 묶음 6개
+    for (let i = 0; i < 6; i++) {
+      txs.push(m('2026-12-20', `항목${i}`, 1000), m('2026-12-21', `항목${i}`, 1000))
+    }
+    // '항목0' 과 이름이 같지만 1건뿐이라 7번째로 밀려나는 카페 묶음
+    txs.push(m('2026-12-22', '항목0', 3000, { categoryId: 'cafe' }))
+    const r = run(txs)
+    expect(r).toHaveLength(6)
+    expect(r.every((i) => i.categoryId === 'food')).toBe(true)
+    expect(r.find((i) => i.memo === '항목0')!.label).toBe('항목0')
+  })
+})
+
+describe('자주 쓰는 항목 이름이 갈리지 않을 때', () => {
+  it('긴 접미사 대신 번호로 가른다', async () => {
+    const { frequentItems } = await import('./calc')
+    const cats = [{ id: 'food', householdId: 'h', name: '식비', groupKey: 'living', sort: 0, archived: false }]
+    const accounts = [{ id: 'toss', householdId: 'h', name: '토스', role: 'living', bank: '토스뱅크', matchText: '', balance: null, balanceAt: null, archived: false, sort: 0 }]
+    const base = { householdId: 'h', kind: 'expense', accountId: 'toss', toAccountId: null, categoryId: 'food', merchant: '', canceledAt: null, review: false, memberId: 'm', payMethod: 'card', payMemberId: null, source: 'manual', raw: null, excluded: false, offsetOf: null, amount: 9000, date: '2026-12-20' }
+    const txs = [{ ...base, id: 'a', memo: '식비', createdAt: '2026-12-20T01:00:00Z' }, { ...base, id: 'b', memo: '', createdAt: '2026-12-20T02:00:00Z' }]
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const labels = frequentItems(txs as any, { accounts, categories: cats, members: [] } as any, '2026-12-26').map((i) => i.label)
+    expect(labels.sort()).toEqual(['식비', '식비 2'])
   })
 })
