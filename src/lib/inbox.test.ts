@@ -94,6 +94,12 @@ describe('resolveInbox: 들어온 돈', () => {
     expect(r.tx).toMatchObject({ kind: 'transfer', accountId: 'nh', toAccountId: 'toss', categoryId: null, review: false })
     expect(r.rule).toBeNull()
   })
+  it('내 계좌에서 온 돈이 커플통장에 들어온 것이면 보낸 계좌의 커플 카테고리 지출로 남긴다', () => {
+    const toMoim = { ...dep, accountId: 'moim', amount: 300000 }
+    const r = resolveInbox(toMoim, { type: 'fromMine', fromAccountId: 'nh' }, ctx, true)
+    expect(r.tx).toMatchObject({ kind: 'expense', accountId: 'nh', toAccountId: 'moim', categoryId: 'couple', review: false })
+    expect(r.rule).toBeNull()
+  })
   it('기록 안 함: 지우고 규칙 없음(내 이름 무시 규칙이 출금 이동 규칙을 덮지 않게)', () => {
     expect(resolveInbox(dep, { type: 'skip' }, ctx, true)).toEqual({ tx: null, rule: null })
   })
@@ -218,8 +224,27 @@ describe('moveTwin: 같은 이동이 두 번 기록되지 않게', () => {
     expect(moveTwin([o, { ...d, offsetOf: 'x' }], o, choice, ctx)).toBeNull()
     expect(moveTwin([o, { ...d, review: false, categoryId: 'salary' }], o, choice, ctx)).toBeNull()
   })
-  it('커플통장으로 고르면 짝을 찾지 않는다', () => {
+  it('커플통장으로 고르면 확인 전 입금은 짝으로 잡지 않는다', () => {
     expect(moveTwin([o, { ...d, accountId: 'moim' }], o, { type: 'transfer', toAccountId: 'moim' }, ctx)).toBeNull()
+  })
+  it('같은 날 같은 금액을 커플통장에 두 번 보내면 두 출금이 모두 커플 지출로 남는다', () => {
+    // 첫 출금을 커플통장으로 처리해 커플 지출이 있어도, 두 번째 출금은 그것을 짝으로 잡지 않는다
+    const first = applyTransfer(o, 'moim', accounts, cats)
+    const o2 = { ...o, id: 'o2' }
+    const twin = moveTwin([first, o2], o2, { type: 'transfer', toAccountId: 'moim' }, ctx)
+    expect(twin).toBeNull()
+    expect(mergeByDefault(twin)).toBe(false)
+    const second = resolveInbox(o2, { type: 'transfer', toAccountId: 'moim' }, ctx, false).tx!
+    const after = [first, second]
+    expect(after.map((x) => x.id)).toEqual(['o', 'o2'])
+    expect(after.every((x) => x.kind === 'expense' && x.toAccountId === 'moim' && x.categoryId === 'couple')).toBe(true)
+  })
+  it('출금을 먼저 커플통장으로 처리했으면 입금을 내 계좌에서 온 돈으로 고를 때 짝으로 보여 주되 기본값은 꺼 둔다', () => {
+    const dm = { ...d, accountId: 'moim' }
+    const coupleOut = applyTransfer(o, 'moim', accounts, cats)
+    const b = moveTwin([coupleOut, dm], dm, { type: 'fromMine', fromAccountId: 'nh' }, ctx)
+    expect(b).toEqual({ other: coupleOut, put: [], remove: ['d'] })
+    expect(mergeByDefault(b)).toBe(false)
   })
   it('입금을 먼저 내 계좌에서 온 돈으로 처리해 이동이 있으면, 출금을 옮긴 돈으로 고를 때 출금만 지운다', () => {
     const moved = { ...d, kind: 'transfer' as const, accountId: 'nh', toAccountId: 'toss', review: false }

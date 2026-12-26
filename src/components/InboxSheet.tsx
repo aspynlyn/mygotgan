@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { inboxItems, roleOf } from '../lib/calc'
+import { inboxItems, inPeriod, roleOf } from '../lib/calc'
 import { won } from '../lib/format'
 import { dutchCandidates, inboxOptions, mergeByDefault, moveTwin, type InboxChoice, type InboxOption } from '../lib/inbox'
 import { GROUP_LABEL, PAY_LABEL, type GroupKey } from '../lib/types'
+import type { Period } from '../lib/period'
 import { useData, useStore } from '../store'
 import { Button, Chip, Empty, Sheet, Toggle, cx } from './ui'
 
@@ -30,8 +31,11 @@ const kstTime = (iso: string) => {
   return Number.isNaN(d.getTime()) ? '' : `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
 }
 
-/** 확인함: 확인 필요 기록과 미분류 지출을 한 건씩 처리한다 */
-export function InboxSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+/**
+ * 확인함: 확인 필요 기록과 미분류 지출을 한 건씩 처리한다.
+ * period 를 주면 그 기간 날짜의 기록만 보인다(정산 화면에서 안내한 건수와 맞춘다).
+ */
+export function InboxSheet({ open, onClose, period }: { open: boolean; onClose: () => void; period?: Period }) {
   const { household, transactions, activeCategories, accounts, categories } = useData()
   const resolve = useStore((s) => s.resolveInbox)
 
@@ -47,13 +51,17 @@ export function InboxSheet({ open, onClose }: { open: boolean; onClose: () => vo
   const [merge, setMerge] = useState(false)
 
   const roles = useMemo(() => roleOf(accounts), [accounts])
-  const queue = useMemo(() => inboxItems(transactions, roles).filter((t) => !skipped.has(t.id)), [transactions, roles, skipped])
+  const all = useMemo(
+    () => inboxItems(transactions, roles).filter((t) => !period || inPeriod(t, period)),
+    [transactions, roles, period],
+  )
+  const queue = useMemo(() => all.filter((t) => !skipped.has(t.id)), [all, skipped])
   const cur = queue[0]
 
   useEffect(() => {
     if (!open) return
     setSkipped(new Set())
-    setStartCount(inboxItems(transactions, roles).length)
+    setStartCount(all.length)
     // 열 때만 센다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])

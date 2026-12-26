@@ -5,8 +5,8 @@ import { canReplaceRule, matchRule } from '../supabase/functions/_shared/rules'
 import { applyTransfer, moveTwin, orphanedDutch, resolveInbox as resolveInboxTx, type InboxChoice, type RuleTarget } from './lib/inbox'
 import { uid } from './lib/format'
 import { inInbox, roleOf } from './lib/calc'
-import { shiftKey } from './lib/period'
-import type { Account, AccountRole, AuthUser, Budget, Category, GroupKey, Household, Member, Rule, Snapshot, TableName, Tables, Tx } from './lib/types'
+import { shiftKey, type Period } from './lib/period'
+import type { Account, AccountRole, AuthUser, Budget, Category, GroupKey, Household, Member, Rule, Settlement, Snapshot, TableName, Tables, Tx } from './lib/types'
 
 export { applyTransfer }
 export type { RuleTarget }
@@ -62,6 +62,10 @@ interface State extends Partial<Snapshot> {
   /** 손으로 넣은 잔액을 지금 시각으로 저장한다 */
   setBalance(id: string, balance: number): void
   removeAccount(id: string): void
+  /** 이 기간을 본인 이름으로 확정한다(정산 키는 예산과 같은 기간 키). 이미 확정했으면 아무것도 안 한다. 금액은 저장하지 않는다. */
+  confirmSettlement(p: Period): void
+  /** 이 기간 본인 확정 줄을 지운다 */
+  reopenSettlement(p: Period): void
 }
 
 export const useStore = create<State>((set, get) => {
@@ -388,6 +392,21 @@ export const useStore = create<State>((set, get) => {
       if (used) get().updateAccount(id, { archived: true })
       else del('accounts', [id])
     },
+
+    confirmSettlement(p) {
+      const s = get()
+      const period = p.key
+      const memberId = myMemberId(s)
+      if (s.settlements!.some((x) => x.period === period && x.memberId === memberId)) return
+      const row: Settlement = { id: uid(), householdId: s.household!.id, period, memberId, confirmedAt: new Date().toISOString() }
+      put('settlements', [row])
+    },
+    reopenSettlement(p) {
+      const s = get()
+      const period = p.key
+      const memberId = myMemberId(s)
+      del('settlements', s.settlements!.filter((x) => x.period === period && x.memberId === memberId).map((x) => x.id))
+    },
   }
 })
 
@@ -406,6 +425,7 @@ export function useData() {
   const transactions = useStore((s) => s.transactions!)
   const rules = useStore((s) => s.rules!)
   const accounts = useStore((s) => s.accounts!)
+  const settlements = useStore((s) => s.settlements!)
   const user = useStore((s) => s.user!)
   const people = members.filter((m) => m.kind === 'person').sort((a, b) => a.sort - b.sort)
   /** 사람이 2명 이상일 때만 "누가", "누구 카드", 공동 열, 사람별 합계를 보여준다. */
@@ -414,6 +434,6 @@ export function useData() {
   /** 예산 열과 "누가" 선택지: 사람들 + 공동 */
   const columns = multi ? [...people, ...members.filter((m) => m.kind === 'shared')] : [me]
   const activeCategories = categories.filter((c) => !c.archived).sort((a, b) => a.sort - b.sort)
-    const activeAccounts = accounts.filter((a) => !a.archived).sort((a, b) => a.sort - b.sort)
-  return { household, members, people, columns, multi, me, categories, activeCategories, budgets, transactions, rules, accounts, activeAccounts }
+  const activeAccounts = accounts.filter((a) => !a.archived).sort((a, b) => a.sort - b.sort)
+  return { household, members, people, columns, multi, me, categories, activeCategories, budgets, transactions, rules, accounts, activeAccounts, settlements }
 }
