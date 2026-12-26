@@ -51,7 +51,7 @@ export function pickMergeTarget(candidates: TransferRow[], mergedIds: ReadonlySe
 }
 
 /** 입금 알림을 어떻게 처리할지. review: 확인 필요 수입 거래로 기록 / deposit: 수집함에만 남김 */
-export type DepositPlan = 'merged' | 'ignored' | 'income' | 'review' | 'deposit'
+export type DepositPlan = 'merged' | 'income' | 'review' | 'deposit'
 
 /**
  * 입금 알림 처리 순서. 같은 금액의 내 계좌 이동 반대편이면 먼저 합친다.
@@ -60,11 +60,25 @@ export type DepositPlan = 'merged' | 'ignored' | 'income' | 'review' | 'deposit'
  * accountGuessed: 계좌를 구분 글로 찾지 못하고 역할로 짐작했다(accounts.ts pickAccount). 이때는 커플통장 입금일 수 있어서
  * 확인 필요로 만들지 않고 수집함에만 남긴다. 그 계좌에 구분 글을 넣으면 확인함으로 온다.
  */
-export function planDeposit(o: { hasPair: boolean; rule: 'ignore' | 'income' | null; role: AccountRole | null; accountGuessed?: boolean }): DepositPlan {
+export function planDeposit(o: { hasPair: boolean; rule: 'income' | null; role: AccountRole | null; accountGuessed?: boolean }): DepositPlan {
   if (o.hasPair) return 'merged'
-  if (o.rule === 'ignore') return 'ignored'
   if (o.rule === 'income') return 'income'
   if (o.accountGuessed) return 'deposit'
   if (o.role === 'living' || o.role === 'salary') return 'review'
   return 'deposit'
+}
+
+/**
+ * 입금의 보낸 곳이 이 이름들 중 하나와 맞는가. 이동 짝(출금과 확인 전 입금)을 지을 때 쓴다.
+ * names 는 출금의 받는 곳(이동 규칙으로 내 계좌라고 정한 이름이라 보통 내 이름)과 보낸 계좌 이름이다.
+ * 띄어쓰기와 대소문자는 무시하고, 한쪽이 다른 쪽을 품으면 맞는 것으로 본다. 빈 이름은 맞지 않는다.
+ */
+export function sameSender(sender: string, names: string[]): boolean {
+  const n = (s: string) => s.replace(/\s+/g, '').toLowerCase()
+  const s = n(sender)
+  if (!s) return false
+  return names.some((name) => {
+    const k = n(name)
+    return !!k && (s.includes(k) || k.includes(s))
+  })
 }

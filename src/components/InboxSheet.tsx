@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { inboxItems, inPeriod, roleOf } from '../lib/calc'
+import { inboxItems, inPeriod, netAmounts, roleOf } from '../lib/calc'
 import { won } from '../lib/format'
 import { dutchCandidates, inboxOptions, mergeByDefault, moveTwin, type InboxChoice, type InboxOption } from '../lib/inbox'
 import { GROUP_LABEL, PAY_LABEL, type GroupKey } from '../lib/types'
@@ -67,6 +67,7 @@ export function InboxSheet({ open, onClose, period }: { open: boolean; onClose: 
   }, [open])
 
   const opts = cur ? inboxOptions(cur, accounts) : null
+  const candidates = cur && option === 'dutch' ? dutchCandidates(transactions, cur, { categories, accounts }, household.startDay) : []
   useEffect(() => {
     setOption(opts?.options[0] ?? null)
     setPick(null)
@@ -92,7 +93,8 @@ export function InboxSheet({ open, onClose, period }: { open: boolean; onClose: 
       case 'couple':
         return opts?.couple ? { type: 'transfer', toAccountId: opts.couple.id } : null
       case 'dutch':
-        return pick ? { type: 'dutch', expenseId: pick } : null
+        // 고른 뒤 지출이 바뀌어 후보에서 빠졌으면 연결하지 않는다
+        return pick && candidates.some((e) => e.id === pick) ? { type: 'dutch', expenseId: pick } : null
       case 'fromMine':
         return pick ? { type: 'fromMine', fromAccountId: pick } : null
       case 'skip':
@@ -144,7 +146,7 @@ export function InboxSheet({ open, onClose, period }: { open: boolean; onClose: 
       )
     })
 
-  const candidates = cur && option === 'dutch' ? dutchCandidates(transactions, cur, { categories, accounts }, household.startDay) : []
+  const leftOf = netAmounts(transactions)
 
   return (
     <Sheet open={open} onClose={onClose} title="확인할 기록">
@@ -245,7 +247,7 @@ export function InboxSheet({ open, onClose, period }: { open: boolean; onClose: 
                           <span className="num mr-2 text-sub">{shortDate(e.date)}</span>
                           <span className="font-semibold">{e.merchant || (e.categoryId ? catName.get(e.categoryId) : '') || '이름 없음'}</span>
                         </span>
-                        <span className="num shrink-0 text-[15px] font-semibold">{won(e.amount)}</span>
+                        <span className="num shrink-0 text-[15px] font-semibold">{won(leftOf(e))}</span>
                       </button>
                     </li>
                   ))}
@@ -253,7 +255,7 @@ export function InboxSheet({ open, onClose, period }: { open: boolean; onClose: 
                 <p className="mt-2 text-[13px] text-sub">고른 지출에서 받은 만큼 빼요.</p>
               </div>
             ) : (
-              <p className="text-[14px] text-sub">이번 달에 연결할 지출이 없어요.</p>
+              <p className="text-[14px] text-sub">이번 달에 이 금액을 연결할 지출이 없어요.</p>
             ))}
 
           {canLearn && (

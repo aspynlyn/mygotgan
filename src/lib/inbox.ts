@@ -1,5 +1,5 @@
 // 확인함 처리. 확인 필요 기록과 미분류 지출을 하나씩 골라 처리한다. 화면 없이 테스트하는 순수 함수만 둔다.
-import { inPeriod, isMySpend, roleOf, type Ctx } from './calc.ts'
+import { inPeriod, isMySpend, netAmounts, roleOf, type Ctx } from './calc.ts'
 import { periodOf } from './period.ts'
 import type { Account, Category, Tx } from './types.ts'
 
@@ -154,13 +154,24 @@ export function mergeByDefault(twin: MoveTwin | null): boolean {
 /**
  * 더치페이로 받은 돈을 연결할 지출 후보: 내 지출이고, 입금 날짜의 예산 기간 안이고, 입금 날짜까지(같은 날 포함).
  * 아직 확인 전이거나 카테고리가 없는 지출은 뺀다. 나중에 지우거나 이동으로 바뀔 수 있어서 연결이 쉽게 끊긴다.
+ * 남은 금액(지출에서 이미 확인한 더치페이를 뺀 값)이 받은 돈보다 작은 지출도 뺀다. 내 몫이 0 아래로 내려가기 때문이다.
  * 최근 것부터(날짜, 같은 날이면 기록 시각 내림차순).
  */
 export function dutchCandidates(txs: Tx[], deposit: Tx, ctx: Ctx, startDay: number): Tx[] {
   const roles = roleOf(ctx.accounts)
   const p = periodOf(deposit.date, startDay)
+  const net = netAmounts(txs)
   return txs
-    .filter((t) => t.id !== deposit.id && !t.review && !!t.categoryId && isMySpend(t, roles) && inPeriod(t, p) && t.date <= deposit.date)
+    .filter(
+      (t) =>
+        t.id !== deposit.id &&
+        !t.review &&
+        !!t.categoryId &&
+        isMySpend(t, roles) &&
+        inPeriod(t, p) &&
+        t.date <= deposit.date &&
+        net(t) >= deposit.amount,
+    )
     .sort((a, b) => (a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)))
 }
 

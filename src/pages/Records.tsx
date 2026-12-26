@@ -201,7 +201,9 @@ export function Records() {
                         ? '더치페이로 받은 돈'
                         : income
                           ? '들어온 돈'
-                          : '미분류'
+                          : x.kind === 'expense' && x.accountId && roles.get(x.accountId) === 'couple'
+                            ? `${accName.get(x.accountId) || '커플통장'}에서 쓴 돈`
+                            : '미분류'
                   const sub = [
                     transfer ? `${accName.get(x.accountId ?? '') ?? '?'} → ${accName.get(x.toAccountId ?? '') ?? '?'}` : null,
                     group && group !== 'living' ? GROUP_LABEL[group] : null,

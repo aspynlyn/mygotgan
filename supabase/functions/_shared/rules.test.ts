@@ -32,7 +32,8 @@ describe('matchRule', () => {
 // 3번 묶음. 계약: ruleForDirection(rule, dir, groupOfCategory)
 // - rule: { keyword, action, categoryId, toAccountId } 또는 null. groupOfCategory: 카테고리 id → 묶음(Map, calc.groupOf 와 같은 모양).
 // - dir 'out'(출금·카드): category 규칙인데 그 카테고리가 income 묶음이면 null. 나머지(지출 카테고리, transfer, ignore)는 그 규칙 그대로.
-// - dir 'in'(입금): income 묶음 category 규칙과 ignore 규칙만 그대로, 나머지(지출 카테고리, transfer)는 null.
+// - dir 'in'(입금): income 묶음 category 규칙만 그대로, 나머지(지출 카테고리, transfer, ignore)는 null.
+//   정리 묶음 2: 무시 규칙은 나간 돈 쪽에서만 만들어져서(확인함 '기록 안 함', 설정) 입금에는 쓰지 않는다.
 // 입금과 출금이 같은 키워드 칸을 같이 쓰기 때문에, 수입 규칙이 지출에 붙거나 지출 규칙이 입금에 붙지 않게 한다.
 describe('ruleForDirection: 규칙이 어느 방향에 쓰이나', () => {
   const groups = new Map<string, GroupKey>([['salary', 'income'], ['food', 'living']])
@@ -53,9 +54,17 @@ describe('ruleForDirection: 규칙이 어느 방향에 쓰이나', () => {
     expect(ruleForDirection(move, 'out', groups)).toBe(move)
     expect(ruleForDirection(move, 'in', groups)).toBeNull()
   })
-  it('무시 규칙은 양쪽에 쓴다', () => {
+  it('무시 규칙은 나간 돈에만 쓴다(정리 묶음 2)', () => {
     expect(ruleForDirection(ignore, 'out', groups)).toBe(ignore)
-    expect(ruleForDirection(ignore, 'in', groups)).toBe(ignore)
+    expect(ruleForDirection(ignore, 'in', groups)).toBeNull()
+  })
+  it('나간 돈에 만든 무시 규칙(받는 사람 이름)은 그 사람이 보낸 입금을 버리지 않고 확인 필요로 둔다', () => {
+    const rules = [{ keyword: '홍길동', action: 'ignore' as const, categoryId: null, toAccountId: null }]
+    const out = ruleForDirection(matchRule(normalizeMerchant('홍길동'), rules), 'out', groups)
+    expect(out?.action).toBe('ignore')
+    const hit = ruleForDirection(matchRule(normalizeMerchant('홍길동'), rules), 'in', groups)
+    expect(hit).toBeNull()
+    expect(planDeposit({ hasPair: false, rule: hit ? 'income' : null, role: 'living' })).toBe('review')
   })
   it('규칙이 없으면 null', () => {
     expect(ruleForDirection(null, 'out', groups)).toBeNull()
@@ -73,7 +82,7 @@ describe('월급을 한 번 고르면 다음부터 자동 수입', () => {
     const cp = '(주)회사'
     const hit = ruleForDirection(matchRule(normalizeMerchant(cp), rules) ?? matchRule(cp, rules), 'in', groups)
     expect(hit?.categoryId).toBe('salary')
-    expect(planDeposit({ hasPair: false, rule: hit?.action === 'ignore' ? 'ignore' : hit ? 'income' : null, role: 'salary' })).toBe('income')
+    expect(planDeposit({ hasPair: false, rule: hit ? 'income' : null, role: 'salary' })).toBe('income')
   })
 })
 
