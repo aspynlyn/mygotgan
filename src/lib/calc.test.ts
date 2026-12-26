@@ -3,8 +3,18 @@ import * as calc from './calc'
 import {
   assetAccounts,
   BALANCE_STALE_DAYS,
+  countedUntil,
   coupleLedger,
   dailyAllowance,
+  groupOf,
+  inPeriod,
+  isMyIncome,
+  isMySpend,
+  netAmounts,
+  periodSummary,
+  roleOf,
+  spendGroupOf,
+  yearSummary,
   estimatedBalance,
   isEventCategory,
   isManualBalance,
@@ -21,6 +31,7 @@ import {
   spentByDate,
   yearlyEvents,
 } from './calc'
+import { resolveInbox } from './inbox'
 import { kstDate, periodByKey, periodOf, shiftKey } from './period'
 import type { Account, Budget, Category, Tx } from './types'
 
@@ -672,10 +683,10 @@ describe('생활비 계좌로 넣은 돈은 다른 계좌에서 들어온 것만
     expect(savedIn(txs, two.accounts, p)).toBe(400000)
   })
 
-  it('저축 계좌끼리 옮긴 돈(비상금에서 적금으로)도 저축으로 센다', () => {
+  it('저축 계좌끼리 옮긴 돈(비상금에서 적금으로)은 저축으로 세지 않는다', () => {
     const saving = { categories: cats, accounts: [...two.accounts, acc('deposit', 'saving')] }
     const txs = [tx('2026-12-04', null, 150000, { kind: 'transfer', accountId: 'park', toAccountId: 'deposit' })]
-    expect(savedIn(txs, saving.accounts, p)).toBe(150000)
+    expect(savedIn(txs, saving.accounts, p)).toBe(0)
   })
 
   it('오늘보다 뒤 날짜의 이동은 아직 들어온 돈이 아니라 예산에 넣지 않는다(#4)', () => {
@@ -1030,5 +1041,320 @@ describe('경조사는 오늘 쓸 돈과 생활비 분석에 들어가지 않는
     expect(pick(dailyAllowance(withEvent, c, budgets, p, today))).toEqual(pick(dailyAllowance(base, c, budgets, p, today)))
     expect(livingAnalysis(withEvent, c, p, today).total).toBe(livingAnalysis(base, c, p, today).total)
     expect(dailyAllowance(withEvent, c, budgets, p, today)).toMatchObject({ mode: 'balance', spent: 4500, perDay: 10000, todayLeft: 5500 })
+  })
+})
+
+// 5번 묶음 정산·연간. 계약:
+// - periodSummary(txs, ctx, p, today): PeriodSummary | null. 미래 기간(today < p.start)이면 null.
+//   센 범위는 inPeriod 이고 date <= countedUntil(p, today) 인 기록.
+//   { income, spent, saved, savingRate, left, excluded, groups: Record<SpendGroup, { spent, excluded }> }
+//   income: isMyIncome 합. spent: isMySpend 의 net 합(예산 제외·확인 필요 포함, 기록 탭 쓴 돈과 같다).
+//   saved: savedIn(txs, accounts, { start: p.start, end: until }). 음수가 되지 않는다. savingRate: income > 0 ? round(saved / income * 100) : null.
+//   left: income - spent - saved. excluded: 예산 제외 지출 net 합.
+// - spendGroupOf(t, groups, roles): 'living' | 'fixed' | 'couple' | 'irregular' | 'none'.
+// - isMyIncome(t, roles): 수입, 취소 아님, review 아님, offsetOf 없음, 커플 계좌 아님.
+// - savedIn: 받는 계좌가 저축 계좌인 이동. 보낸 계좌도 저축 계좌면(저축 계좌끼리) 빼고, 저축 계좌에서 꺼낸 돈은 빼지 않는다.
+// - yearSummary(txs, ctx, startDay, year, today): { rows: { period, summary }[] (기간 키가 그해 1월~12월인 기간. 예산·정산·PeriodNav 와 같은 키), total: { income, spent, saved, savingRate }, groups: Record<SpendGroup, number> }
+describe('정산 요약(periodSummary)', () => {
+  const sCats: Category[] = [
+    { id: 'food', householdId: h, groupKey: 'living', name: '식비', sort: 0, archived: false },
+    { id: 'rent', householdId: h, groupKey: 'fixed', name: '주거', sort: 0, archived: false },
+    { id: 'couple', householdId: h, groupKey: 'couple', name: '커플통장', sort: 0, archived: false },
+    { id: 'event', householdId: h, groupKey: 'irregular', name: '경조사', sort: 0, archived: false },
+    { id: 'salary', householdId: h, groupKey: 'income', name: '월급', sort: 0, archived: false },
+  ]
+  const sAccounts = [acc('nh', 'salary'), acc('toss', 'living'), acc('moim', 'couple'), acc('park', 'emergency'), acc('dep', 'saving')]
+  const sCtx = { categories: sCats, accounts: sAccounts }
+  const p = periodByKey('2026-12', 1)
+  const today = '2026-12-31'
+  const food = tx('2026-12-03', 'food', 50000)
+  const review = tx('2026-12-02', null, 100000, { kind: 'income', review: true })
+  const fixture: Tx[] = [
+    tx('2026-12-01', 'salary', 3000000, { kind: 'income', accountId: 'nh' }),
+    review,
+    food,
+    tx('2026-12-04', null, 20000, { kind: 'income', offsetOf: food.id }),
+    tx('2026-12-05', 'rent', 600000, { accountId: 'nh' }),
+    tx('2026-12-06', 'couple', 300000, { accountId: 'nh', toAccountId: 'moim' }),
+    tx('2026-12-07', null, 40000, { accountId: 'moim' }),
+    tx('2026-12-08', 'event', 100000, { accountId: 'park' }),
+    tx('2026-12-09', 'food', 70000, { canceledAt: '2026-12-09T05:00:00Z' }),
+    tx('2026-12-10', 'food', 10000, { excluded: true }),
+    tx('2026-12-11', null, 500000, { kind: 'transfer', accountId: 'nh', toAccountId: 'park' }),
+    tx('2026-12-12', null, 200000, { kind: 'transfer', accountId: 'park', toAccountId: 'dep' }),
+    tx('2026-12-13', null, 800000, { kind: 'transfer', accountId: 'nh', toAccountId: 'toss' }),
+    tx('2026-12-14', null, 25000, { accountId: 'nh', review: true }),
+    tx('2026-12-15', 'salary', 50000, { kind: 'income', accountId: 'moim' }),
+  ]
+
+  it('예시 픽스처의 수입, 내 지출, 저축, 저축률, 남은 돈, 예산 제외', () => {
+    expect(periodSummary(fixture, sCtx, p, today)).toMatchObject({
+      income: 3000000,
+      spent: 1065000,
+      saved: 500000,
+      savingRate: 17,
+      left: 1435000,
+      excluded: 10000,
+    })
+  })
+
+  it('저축 계좌에서 바로 낸 지출은 내 지출에만 들어가고 저축에서 빼지 않는다(꺼내 옮긴 돈과 같은 규칙)', () => {
+    // 파킹에 500,000 넣고 파킹에서 경조사 100,000: 내 지출 100,000, 저축 500,000
+    const direct = [
+      tx('2026-12-01', 'salary', 1000000, { kind: 'income', accountId: 'nh' }),
+      tx('2026-12-02', null, 500000, { kind: 'transfer', accountId: 'nh', toAccountId: 'park' }),
+      tx('2026-12-03', 'event', 100000, { accountId: 'park' }),
+    ]
+    const a = periodSummary(direct, sCtx, p, today)!
+    expect(a).toMatchObject({ income: 1000000, spent: 100000, saved: 500000, savingRate: 50, left: 400000 })
+    // 파킹에서 생활비통장으로 꺼낸 뒤 쓰면 같은 숫자가 나온다
+    const viaToss = [
+      ...direct.slice(0, 2),
+      tx('2026-12-03', null, 100000, { kind: 'transfer', accountId: 'park', toAccountId: 'toss' }),
+      tx('2026-12-03', 'food', 100000, { accountId: 'toss' }),
+    ]
+    const b = periodSummary(viaToss, sCtx, p, today)!
+    expect({ spent: b.spent, saved: b.saved, left: b.left }).toEqual({ spent: a.spent, saved: a.saved, left: a.left })
+    // 넣은 돈 없이 저축 계좌에서만 쓰면 저축은 0이고 남은 돈은 수입 - 지출이다
+    const only = [tx('2026-12-01', 'salary', 1000000, { kind: 'income', accountId: 'nh' }), tx('2026-12-03', 'event', 100000, { accountId: 'dep' })]
+    expect(periodSummary(only, sCtx, p, today)).toMatchObject({ spent: 100000, saved: 0, savingRate: 0, left: 900000 })
+  })
+
+  it('묶음별 지출: 커플통장 안 지출은 빠지고 커플통장에 넣은 돈은 커플', () => {
+    const s = periodSummary(fixture, sCtx, p, today)!
+    expect(s.groups.living).toEqual({ spent: 40000, excluded: 10000 })
+    expect(s.groups.fixed.spent).toBe(600000)
+    expect(s.groups.couple.spent).toBe(300000)
+    expect(s.groups.irregular.spent).toBe(100000)
+    expect(s.groups.none.spent).toBe(25000)
+  })
+
+  it('커플통장 입금을 확인함에서 내 계좌에서 온 돈으로 처리하면 커플 묶음에 들어간다', () => {
+    const dep = tx('2026-12-06', null, 300000, { kind: 'income', accountId: 'moim', review: true })
+    const before = periodSummary([dep], sCtx, p, today)!
+    expect(before.spent).toBe(0)
+    expect(before.income).toBe(0)
+    const r = resolveInbox(dep, { type: 'fromMine', fromAccountId: 'nh' }, sCtx, false)
+    expect(r.tx).toMatchObject({ kind: 'expense', accountId: 'nh', toAccountId: 'moim', categoryId: 'couple', review: false })
+    const s = periodSummary([r.tx!], sCtx, p, today)!
+    expect(s.spent).toBe(300000)
+    expect(s.groups.couple.spent).toBe(300000)
+    expect(s.saved).toBe(0)
+    expect(s.income).toBe(0)
+    expect(spentByDate([r.tx!], sCtx, p, today).get('2026-12-06')).toBe(300000)
+  })
+
+  it('확인 전 입금은 수입에 안 들어가고, 확인 처리하면 그만큼 는다', () => {
+    const confirmed = fixture.map((t) => (t.id === review.id ? { ...t, review: false, categoryId: 'salary' } : t))
+    expect(periodSummary(confirmed, sCtx, p, today)!.income).toBe(3100000)
+  })
+
+  it('더치페이로 받은 돈은 지출을 줄인다. 받은 날이 오늘보다 뒤면 아직 줄이지 않는다', () => {
+    const f = tx('2026-12-03', 'food', 50000)
+    const early = [f, tx('2026-12-04', null, 20000, { kind: 'income', offsetOf: f.id })]
+    expect(periodSummary(early, sCtx, p, today)!.groups.living.spent).toBe(30000)
+    const late = [f, tx('2026-12-25', null, 20000, { kind: 'income', offsetOf: f.id })]
+    const s = periodSummary(late, sCtx, p, '2026-12-20')!
+    expect(s.groups.living.spent).toBe(50000)
+    expect(s.spent).toBe(50000)
+    expect(s.income).toBe(0)
+  })
+
+  it('취소된 지출, 커플통장 안 지출, 커플 계좌로 들어온 수입은 어느 합계에도 없다', () => {
+    const txs = [
+      tx('2026-12-09', 'food', 70000, { canceledAt: '2026-12-09T05:00:00Z' }),
+      tx('2026-12-07', null, 40000, { accountId: 'moim' }),
+      tx('2026-12-15', 'salary', 50000, { kind: 'income', accountId: 'moim' }),
+    ]
+    expect(periodSummary(txs, sCtx, p, today)).toMatchObject({ income: 0, spent: 0, saved: 0, excluded: 0, left: 0 })
+  })
+
+  it('내 지출은 기록 탭 쓴 돈(spentByDate 합, Records 합계식)과 같다', () => {
+    for (const t of ['2026-12-10', '2026-12-31']) {
+      const s = periodSummary(fixture, sCtx, p, t)!
+      const byDate = [...spentByDate(fixture, sCtx, p, t).values()].reduce((a, b) => a + b, 0)
+      const asOf = countedUntil(p, t)
+      const net = netAmounts(fixture, asOf)
+      const roles = roleOf(sAccounts)
+      const records = fixture.filter((x) => inPeriod(x, p) && x.date <= asOf && isMySpend(x, roles)).reduce((a, x) => a + net(x), 0)
+      expect(s.spent).toBe(byDate)
+      expect(s.spent).toBe(records)
+    }
+  })
+
+  it('생활비(예산 제외 뺀 값)는 홈 오늘 쓸 돈의 쓴 돈, 생활비 분석 합계와 같다', () => {
+    const t = '2026-12-20'
+    const s = periodSummary(fixture, sCtx, p, t)!
+    const living = s.groups.living.spent - s.groups.living.excluded
+    expect(living).toBe(dailyAllowance(fixture, sCtx, [], p, t).spent)
+    expect(living).toBe(livingAnalysis(fixture, sCtx, p, t).total)
+    expect(living).toBe(30000)
+  })
+
+  it('오늘이 기간 중간이면 오늘보다 뒤 날짜로 미리 적은 지출과 수입은 세지 않는다', () => {
+    const t = '2026-12-20'
+    const ahead = [...fixture, tx('2026-12-25', 'food', 99000), tx('2026-12-25', 'salary', 1000000, { kind: 'income', accountId: 'nh' })]
+    expect(periodSummary(ahead, sCtx, p, t)).toEqual(periodSummary(fixture, sCtx, p, t))
+  })
+
+  it('미래 기간은 요약을 만들지 않는다', () => {
+    expect(periodSummary(fixture, sCtx, periodByKey('2027-01', 1), today)).toBeNull()
+  })
+
+  it('저축: 저축 계좌로 옮긴 돈만, 저축 계좌끼리와 생활비 계좌로 옮긴 돈과 취소된 이동은 빼고', () => {
+    const txs = [
+      tx('2026-12-11', null, 500000, { kind: 'transfer', accountId: 'nh', toAccountId: 'park' }),
+      tx('2026-12-12', null, 200000, { kind: 'transfer', accountId: 'park', toAccountId: 'dep' }),
+      tx('2026-12-13', null, 800000, { kind: 'transfer', accountId: 'nh', toAccountId: 'toss' }),
+      tx('2026-12-14', null, 300000, { kind: 'transfer', accountId: 'nh', toAccountId: 'dep', canceledAt: '2026-12-14T05:00:00Z' }),
+    ]
+    expect(savedIn(txs, sAccounts, p)).toBe(500000)
+    expect(savedIn(txs, sAccounts, { start: p.start, end: '2026-12-11' })).toBe(500000)
+    expect(savedIn(txs, sAccounts, { start: p.start, end: '2026-12-10' })).toBe(0)
+    expect(periodSummary(txs, sCtx, p, today)!.saved).toBe(500000)
+  })
+
+  it('저축 계좌에서 꺼낸 돈은 저축에서 빼지 않는다(저축 계좌끼리 옮긴 돈만 뺀다)', () => {
+    const txs = [
+      tx('2026-12-01', 'salary', 3000000, { kind: 'income', accountId: 'nh' }),
+      tx('2026-12-02', null, 300000, { kind: 'transfer', accountId: 'nh', toAccountId: 'park' }),
+      tx('2026-12-05', null, 300000, { kind: 'transfer', accountId: 'park', toAccountId: 'toss' }),
+      tx('2026-12-06', 'food', 300000, { accountId: 'toss' }),
+      tx('2026-12-08', null, 50000, { kind: 'transfer', accountId: 'dep', toAccountId: 'park' }),
+    ]
+    expect(savedIn(txs, sAccounts, p)).toBe(300000)
+    const s = periodSummary(txs, sCtx, p, today)!
+    expect(s.saved).toBe(300000)
+    expect(s.spent).toBe(300000)
+    expect(s.left).toBe(2400000)
+    expect(s.savingRate).toBe(10)
+  })
+
+  it('저축 계좌에서 꺼내기만 하면 저축은 0이고 음수가 되지 않는다', () => {
+    const txs = [
+      tx('2026-12-01', 'salary', 1000000, { kind: 'income', accountId: 'nh' }),
+      tx('2026-12-03', null, 400000, { kind: 'transfer', accountId: 'park', toAccountId: 'toss' }),
+    ]
+    const s = periodSummary(txs, sCtx, p, today)!
+    expect(s.saved).toBe(0)
+    expect(s.left).toBe(1000000)
+    expect(s.savingRate).toBe(0)
+  })
+
+  it('수입이 0이면 저축률은 null, 남은 돈은 -(지출 + 저축)', () => {
+    const txs = [
+      tx('2026-12-05', 'rent', 600000, { accountId: 'nh' }),
+      tx('2026-12-11', null, 500000, { kind: 'transfer', accountId: 'nh', toAccountId: 'park' }),
+    ]
+    const s = periodSummary(txs, sCtx, p, today)!
+    expect(s.savingRate).toBeNull()
+    expect(s.left).toBe(-1100000)
+  })
+
+  it('미분류: 카테고리 없이 월급 계좌에서 나간 지출은 none, 생활비 계좌에서 나간 지출은 living', () => {
+    const groups = groupOf(sCats)
+    const roles = roleOf(sAccounts)
+    expect(spendGroupOf(tx('2026-12-14', null, 25000, { accountId: 'nh', review: true }), groups, roles)).toBe('none')
+    expect(spendGroupOf(tx('2026-12-14', null, 7000), groups, roles)).toBe('living')
+    expect(spendGroupOf(tx('2026-12-14', 'rent', 600000, { accountId: 'nh' }), groups, roles)).toBe('fixed')
+    expect(spendGroupOf(tx('2026-12-14', 'couple', 300000, { accountId: 'nh', toAccountId: 'moim' }), groups, roles)).toBe('couple')
+    expect(spendGroupOf(tx('2026-12-14', 'event', 100000, { accountId: 'park' }), groups, roles)).toBe('irregular')
+    const s = periodSummary([tx('2026-12-14', null, 7000)], sCtx, p, today)!
+    expect(s.groups.living.spent).toBe(7000)
+  })
+
+  it('지운 카테고리나 수입 카테고리를 가진 지출은 none', () => {
+    const groups = groupOf(sCats)
+    const roles = roleOf(sAccounts)
+    expect(spendGroupOf(tx('2026-12-14', 'gone', 9000), groups, roles)).toBe('none')
+    expect(spendGroupOf(tx('2026-12-14', 'salary', 9000), groups, roles)).toBe('none')
+    expect(periodSummary([tx('2026-12-14', 'gone', 9000)], sCtx, p, today)!.groups.none.spent).toBe(9000)
+  })
+
+  it('isMyIncome: 확인 전, 더치페이, 취소, 커플 계좌 수입은 내 수입이 아니다', () => {
+    const roles = roleOf(sAccounts)
+    expect(isMyIncome(tx('2026-12-01', 'salary', 1, { kind: 'income', accountId: 'nh' }), roles)).toBe(true)
+    expect(isMyIncome(tx('2026-12-01', null, 1, { kind: 'income', review: true }), roles)).toBe(false)
+    expect(isMyIncome(tx('2026-12-01', null, 1, { kind: 'income', offsetOf: 'x' }), roles)).toBe(false)
+    expect(isMyIncome(tx('2026-12-01', 'salary', 1, { kind: 'income', canceledAt: '2026-12-02T00:00:00Z' }), roles)).toBe(false)
+    expect(isMyIncome(tx('2026-12-01', 'salary', 1, { kind: 'income', accountId: 'moim' }), roles)).toBe(false)
+    expect(isMyIncome(tx('2026-12-01', 'food', 1), roles)).toBe(false)
+  })
+
+  describe('연간(yearSummary)', () => {
+    it('시작일 25, 2027년, 오늘 3/10: 기간 키가 2027-01~12인 12행, 1월 행은 12/25~1/24, 3월 행은 오늘까지만, 4월 행부터 비움', () => {
+      // 2027-03-15 는 오늘 뒤라 세지 않는다
+      const txs = [tx('2026-12-28', 'food', 3000), tx('2027-02-01', 'food', 5000), tx('2027-03-05', 'food', 10000), tx('2027-03-15', 'food', 20000)]
+      const y = yearSummary(txs, sCtx, 25, 2027, '2027-03-10')
+      expect(y.rows).toHaveLength(12)
+      expect(y.rows.map((r) => r.period.key)).toEqual(Array.from({ length: 12 }, (_, i) => `2027-${String(i + 1).padStart(2, '0')}`))
+      expect(y.rows[0].period).toMatchObject({ key: '2027-01', start: '2026-12-25', end: '2027-01-24' })
+      expect(y.rows[0].summary!.spent).toBe(3000)
+      expect(y.rows[1].period).toMatchObject({ key: '2027-02', start: '2027-01-25', end: '2027-02-24' })
+      expect(y.rows[1].summary!.spent).toBe(5000)
+      expect(y.rows[2].period).toMatchObject({ key: '2027-03', start: '2027-02-25', end: '2027-03-24' })
+      expect(y.rows[2].summary!.spent).toBe(10000)
+      for (const r of y.rows.slice(3)) expect(r.summary).toBeNull()
+      expect(y.total.spent).toBe(18000)
+    })
+
+    it('시작일 15와 16 경계: 행은 늘 기간 키 그해 1~12월이고, 16일부터는 1월 기간이 지난해 12월에 시작한다', () => {
+      const y15 = yearSummary([], sCtx, 15, 2026, '2026-12-31')
+      expect(y15.rows[0].period).toMatchObject({ key: '2026-01', start: '2026-01-15', end: '2026-02-14' })
+      expect(y15.rows[11].period).toMatchObject({ key: '2026-12', start: '2026-12-15', end: '2027-01-14' })
+      const y16 = yearSummary([], sCtx, 16, 2026, '2026-12-31')
+      expect(y16.rows[0].period).toMatchObject({ key: '2026-01', start: '2025-12-16', end: '2026-01-15' })
+      expect(y16.rows[11].period).toMatchObject({ key: '2026-12', start: '2026-11-16', end: '2026-12-15' })
+      // 2026-12-20 지출은 시작일 16이면 키 2027-01 기간이라 2027 연간 1월 행에 있고 2026 연간에는 없다
+      const txs = [tx('2026-12-20', 'food', 7000)]
+      expect(yearSummary(txs, sCtx, 16, 2026, '2026-12-31').total.spent).toBe(0)
+      expect(yearSummary(txs, sCtx, 16, 2027, '2027-03-10').rows[0].summary!.spent).toBe(7000)
+    })
+
+    it('연간 행은 같은 날짜의 periodOf 와 같은 기간이다(정산·계획 머리와 같은 이름)', () => {
+      for (const sd of [1, 15, 16, 25, 28]) {
+        const y = yearSummary([], sCtx, sd, 2027, '2027-12-31')
+        for (const r of y.rows) expect(periodOf(r.period.start, sd)).toEqual(r.period)
+      }
+    })
+
+    it('시작일 1, 2026년, 오늘 12/31: 합계는 12행 합, 저축률은 합계 기준, 묶음은 행별 합', () => {
+      const txs = [
+        tx('2026-01-25', 'salary', 3000000, { kind: 'income', accountId: 'nh' }),
+        tx('2026-06-25', 'salary', 3000000, { kind: 'income', accountId: 'nh' }),
+        tx('2026-01-26', null, 100000, { kind: 'transfer', accountId: 'nh', toAccountId: 'park' }),
+        tx('2026-06-26', null, 900000, { kind: 'transfer', accountId: 'nh', toAccountId: 'dep' }),
+        tx('2026-01-10', 'food', 40000),
+        tx('2026-06-10', 'food', 60000),
+        tx('2026-06-05', 'rent', 600000, { accountId: 'nh' }),
+        tx('2026-12-06', 'couple', 300000, { accountId: 'nh', toAccountId: 'moim' }),
+        tx('2026-09-08', 'event', 100000, { accountId: 'park' }),
+      ]
+      const y = yearSummary(txs, sCtx, 1, 2026, '2026-12-31')
+      const sum = (k: 'income' | 'spent' | 'saved') => y.rows.reduce((a, r) => a + (r.summary?.[k] ?? 0), 0)
+      // 9월 파킹에서 낸 경조사 100,000 은 내 지출에만 들어가고 저축에서 빼지 않는다
+      expect(y.total).toEqual({ income: 6000000, spent: 1100000, saved: 1000000, savingRate: 17 })
+      expect(y.total.income).toBe(sum('income'))
+      expect(y.total.spent).toBe(sum('spent'))
+      expect(y.total.saved).toBe(sum('saved'))
+      // 행별 저축률: 1월 100000/3000000 = 3, 6월 900000/3000000 = 30. 합계는 행 저축률 평균이 아니라 합계로 다시 계산한다
+      expect(y.rows[0].summary!.savingRate).toBe(3)
+      expect(y.rows[5].summary!.savingRate).toBe(30)
+      expect(y.rows[1].summary!.savingRate).toBeNull()
+      expect(y.rows[8].summary!.saved).toBe(0)
+      expect(y.groups).toMatchObject({ living: 100000, fixed: 600000, couple: 300000, irregular: 100000, none: 0 })
+    })
+
+    it('수입이 하나도 없으면 합계 저축률은 null', () => {
+      expect(yearSummary([tx('2026-03-03', 'food', 1000)], sCtx, 1, 2026, '2026-12-31').total.savingRate).toBeNull()
+    })
+
+    it('연도가 바뀌는 기간: 시작일 25면 2026-12-28 지출은 2027 연간 1월 행에 있고 2026 연간에는 없다', () => {
+      const txs = [tx('2026-12-28', 'food', 10000)]
+      const y27 = yearSummary(txs, sCtx, 25, 2027, '2027-03-10')
+      expect(y27.rows[0].period).toMatchObject({ key: '2027-01', start: '2026-12-25', end: '2027-01-24' })
+      expect(y27.rows[0].summary!.spent).toBe(10000)
+      expect(yearSummary(txs, sCtx, 25, 2026, '2027-03-10').total.spent).toBe(0)
+    })
   })
 })
