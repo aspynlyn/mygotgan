@@ -1,6 +1,6 @@
-import { diffDays, kstDate, periodByKey, shiftKey, ymd, type Period, type Range } from './period.ts'
-import type { Account, AccountRole, Budget, Category, GroupKey, Tx } from './types.ts'
-import { ROLES, SAVING_ROLES } from './types.ts'
+import { addDays, diffDays, kstDate, periodByKey, shiftKey, ymd, type Period, type Range } from './period.ts'
+import type { Account, AccountRole, Budget, Category, GroupKey, PayMethod, Tx } from './types.ts'
+import { GROUP_LABEL, ROLES, SAVING_ROLES } from './types.ts'
 import { alertFallbackRole, pickAccount, sameBankName } from '../../supabase/functions/_shared/accounts.ts'
 
 export const inPeriod = (t: Tx, p: Range) => t.date >= p.start && t.date <= p.end
@@ -662,4 +662,102 @@ export function yearSummary(txs: Tx[], ctx: Ctx, startDay: number, year: number,
     for (const g of SPEND_GROUPS) groups[g] += s.groups[g].spent
   }
   return { rows, total: { ...total, savingRate: rate(total.saved, total.income) }, groups }
+}
+
+/** 손으로 적기 위쪽의 자주 쓰는 항목 버튼 하나 */
+export interface FrequentItem {
+  /** `카테고리|계좌|메모` */
+  key: string
+  /** 버튼 이름. 금액은 화면에서 붙인다 */
+  label: string
+  /** 카테고리가 없으면(커플통장 안 지출) living */
+  groupKey: GroupKey
+  categoryId: string | null
+  accountId: string | null
+  /** 앞뒤 공백을 지운 메모(빈 문자열일 수 있음) */
+  memo: string
+  /** 그 묶음의 가장 최근 기록 금액 */
+  amount: number
+  /** 그 묶음의 가장 최근 기록 결제수단 */
+  payMethod: PayMethod
+  count: number
+}
+
+export const FREQUENT_DAYS = 90
+export const FREQUENT_LIMIT = 6
+
+/**
+ * 자주 쓰는 항목: 오늘 포함 90일 동안 손으로 적은 지출을 (카테고리, 계좌, 메모)로 묶어 많이 쓴 순 6개.
+ * 손 입력 지출만 본다. 새 기록으로는 이동을 만들 수 없고 손으로 적은 지출의 받는 계좌는 늘 비어 있다.
+ * 알림 기록은 자동으로 들어와서 손으로 적을 일이 적다.
+ * 취소·확인 전 기록, 숨긴 계좌, 지운 카테고리는 뺀다. 금액·결제수단은 가장 최근 기록 값이다.
+ */
+export function frequentItems(txs: Tx[], ctx: Ctx, todayStr: string): FrequentItem[] {
+  const from = addDays(todayStr, -(FREQUENT_DAYS - 1))
+  const accs = new Map(ctx.accounts.map((a) => [a.id, a]))
+  const cats = new Map(ctx.categories.map((c) => [c.id, c]))
+  const picked = txs.filter((t) => {
+    if (t.source !== 'manual' || t.kind !== 'expense' || t.canceledAt || t.review || t.date < from) return false
+    const a = t.accountId ? accs.get(t.accountId) : undefined
+    if (t.accountId && (!a || a.archived)) return false
+    if (!t.categoryId) return a?.role === 'couple'
+    const c = cats.get(t.categoryId)
+    return !!c && !c.archived && c.groupKey !== 'income'
+  })
+  picked.sort((x, y) => (x.date === y.date ? y.createdAt.localeCompare(x.createdAt) : y.date.localeCompare(x.date)))
+
+  // 가장 최근 기록부터 보므로 묶음에 처음 들어온 기록이 금액·결제수단을 정한다. order 는 가장 최근 순서
+  const byKey = new Map<string, FrequentItem & { order: number }>()
+  for (const t of picked) {
+    const memo = t.memo.trim()
+    const key = `${t.categoryId ?? ''}|${t.accountId ?? ''}|${memo}`
+    const cur = byKey.get(key)
+    if (cur) {
+      cur.count++
+      continue
+    }
+    byKey.set(key, {
+      key,
+      label: '',
+      groupKey: (t.categoryId && cats.get(t.categoryId)?.groupKey) || 'living',
+      categoryId: t.categoryId,
+      accountId: t.accountId,
+      memo,
+      amount: t.amount,
+      payMethod: t.payMethod,
+      count: 1,
+      order: byKey.size,
+    })
+  }
+  const top = [...byKey.values()].sort((x, y) => y.count - x.count || x.order - y.order).slice(0, FREQUENT_LIMIT)
+
+  // 이름: 메모, 없으면 카테고리 이름. 카테고리 없는 커플통장 안 지출은 커플 카테고리(커플통장 입금)와 겹치지 않게 'OO에서 쓴 돈'
+  const accName = (i: FrequentItem) => (i.accountId ? accs.get(i.accountId)?.name : undefined) ?? '계좌 없음'
+  const catPart = (i: FrequentItem) => (i.categoryId ? cats.get(i.categoryId)!.name : `${accName(i)}에서 쓴 돈`)
+  const groupCat = (i: FrequentItem) => (i.categoryId ? `${GROUP_LABEL[i.groupKey]} ${catPart(i)}` : catPart(i))
+  // 이름이 같은 항목끼리는 아래 붙이는 방식을 차례로 해 보고 모두 달라지는 첫 방식을 쓴다
+  const suffixes: ((i: FrequentItem) => string)[] = [
+    catPart,
+    accName,
+    groupCat,
+    (i) => `${catPart(i)} · ${accName(i)}`,
+    (i) => `${groupCat(i)} · ${accName(i)}`,
+  ]
+  const items = top.map(({ order: _order, ...i }) => ({ ...i, label: i.memo || catPart(i) }))
+  const byBase = new Map<string, FrequentItem[]>()
+  for (const i of items) byBase.set(i.label, [...(byBase.get(i.label) ?? []), i])
+  for (const [base, same] of byBase) {
+    if (same.length < 2) continue
+    // 어떤 방식으로도 갈리지 않으면(메모만 '식비'와 빈 값으로 다른 경우 등) 이름은 그대로 두고 번호로 가른다
+    const f = suffixes.find((fn) => new Set(same.map(fn)).size === same.length)
+    if (f) for (const i of same) i.label = `${base} · ${f(i)}`
+  }
+  // 그래도 겹치면(계좌·카테고리 이름까지 같을 때) 뒤쪽 항목에 번호를 붙인다
+  const used = new Set<string>()
+  for (const i of items) {
+    let label = i.label
+    for (let n = 2; used.has(label); n++) label = `${i.label} ${n}`
+    used.add((i.label = label))
+  }
+  return items
 }

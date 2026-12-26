@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import { keptToAccount } from '../lib/calc'
+import { useEffect, useMemo, useState } from 'react'
+import { frequentItems, keptToAccount, type FrequentItem } from '../lib/calc'
+import { won } from '../lib/format'
 import { today } from '../lib/period'
 import { GROUPS, PAY_LABEL, ROLE_LABEL, SPEND_GROUPS, type GroupKey, type PayMethod, type Tx } from '../lib/types'
 import { useData, useStore } from '../store'
@@ -9,7 +10,7 @@ export type TxDraft = { tx?: Tx; date?: string }
 
 /** 소비 기록 입력/수정 시트 */
 export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: () => void }) {
-  const { categories, columns, people, multi, me, activeAccounts, accounts } = useData()
+  const { categories, columns, people, multi, me, activeAccounts, accounts, transactions } = useData()
   const saveTx = useStore((s) => s.saveTx)
   const deleteTx = useStore((s) => s.deleteTx)
   const saveRule = useStore((s) => s.saveRule)
@@ -27,6 +28,20 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
   const [learn, setLearn] = useState(true)
 
   const editing = draft?.tx
+  // 새 기록일 때만 지난 손 입력에서 자주 쓰는 항목을 뽑는다
+  const frequent = useMemo(
+    () => (draft && !editing ? frequentItems(transactions, { categories, accounts }, today()) : []),
+    [draft, editing, transactions, categories, accounts],
+  )
+  // 누르면 칸만 채운다. 날짜는 그대로 두고 저장은 기록하기로 한다
+  const fill = (i: FrequentItem) => {
+    setGroupKey(i.groupKey)
+    setCategoryId(i.categoryId)
+    setAccountId(i.accountId)
+    setMemo(i.memo)
+    setAmount(i.amount)
+    setPayMethod(i.payMethod)
+  }
   useEffect(() => {
     if (!draft) return
     const t = draft.tx
@@ -87,6 +102,20 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
   return (
     <Sheet open={!!draft} onClose={onClose} title={editing ? '기록 고치기' : '기록하기'}>
       <div className="flex flex-col gap-5 pt-2">
+        {frequent.length > 0 && (
+          <div>
+            <span className="mb-2 block text-[13px] font-medium text-sub">자주 쓰는 항목</span>
+            <div className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-1">
+              {frequent.map((i) => (
+                <Chip key={i.key} className="whitespace-nowrap" onClick={() => fill(i)}>
+                  <span className="inline-block max-w-[10rem] truncate align-bottom">{i.label}</span>
+                  <span className="ml-1 text-[12px] opacity-60">{won(i.amount)}</span>
+                </Chip>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="flex items-baseline gap-1 border-b-2 border-line pb-2 focus-within:border-brand">
           <AmountInput
             value={amount}
