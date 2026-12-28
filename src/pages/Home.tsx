@@ -102,7 +102,7 @@ export function Home() {
         ) : (
           <>
             <p className="mt-2 text-[18px] font-semibold leading-snug">
-              {hasBalance ? '생활비 예산을 세우면 하루에 쓸 돈을 알려줄게요.' : '생활비 통장에 돈을 넣거나 생활비 예산을 세우면 하루에 쓸 돈을 알려줄게요.'}
+              {hasBalance ? '생활비 예산을 세우면 하루에 쓸 돈을 알려줄게요.' : '생활비 통장 잔액이나 예산이 있으면 하루에 쓸 돈을 알려줄게요.'}
             </p>
             <Link to="/budget" className="mt-4 inline-flex h-11 items-center rounded-field bg-white px-4 text-[15px] font-semibold text-ink">
               예산 세우기
@@ -208,8 +208,8 @@ export function Home() {
           )}
           <p className="mt-3 text-[12px] text-faint">
             {a.mode === 'balance'
-              ? '생활비 계좌에서 낸 고정비와 예산에서 뺀 지출은 잔액에서 빠져서 "오늘 쓸 돈"도 줄어요.'
-              : '고정비와 예산에서 뺀 지출은 "오늘 쓸 돈"에 들어가지 않아요.'}
+              ? '고정비와 예산에서 뺀 지출도 잔액에서 빠져서 "오늘 쓸 돈"이 줄어요.'
+              : '고정비와 예산에서 뺀 지출은 "오늘 쓸 돈"에 넣지 않아요.'}
           </p>
         </Card>
       )}

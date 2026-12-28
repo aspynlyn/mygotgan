@@ -139,7 +139,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
           </div>
         )}
         {editing?.canceledAt && (
-          <p className="rounded-field bg-danger-soft px-4 py-3 text-[14px] font-semibold text-danger">결제가 취소된 기록이에요. 합계에 넣지 않아요.</p>
+          <p className="rounded-field bg-danger-soft px-4 py-3 text-[14px] font-semibold text-danger">취소된 결제라 합계에 넣지 않아요.</p>
         )}
 
         {isTransfer ? (

@@ -37,7 +37,7 @@ export function Assets() {
             </div>
             {(hasCouple || nw.unknown > 0) && (
               <div className="mt-2 flex flex-col gap-0.5 text-[13px] text-sub">
-                {hasCouple && <p>커플통장은 넣을 때 내 지출이라 빼고 셌어요.</p>}
+                {hasCouple && <p>커플통장은 빼고 셌어요.</p>}
                 {nw.unknown > 0 && <p>잔액 모르는 계좌 {nw.unknown}개는 빼고 셌어요.</p>}
               </div>
             )}
@@ -193,7 +193,7 @@ function EventSection({ account }: { account: Account }) {
         <b className="num text-[17px] font-semibold">{won(ev.total)}</b>
       </div>
       {ev.rows.length === 0 ? (
-        <p className="mt-2 text-[14px] leading-relaxed text-sub">올해 경조사 기록이 없어요. 기록할 때 이 계좌와 경조사를 고르면 여기 모여요.</p>
+        <p className="mt-2 text-[14px] leading-relaxed text-sub">올해 경조사 기록이 없어요.</p>
       ) : (
         <TxRows rows={ev.rows} label={(x) => x.memo || x.merchant.trim() || '경조사'} />
       )}

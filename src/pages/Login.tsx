@@ -50,7 +50,7 @@ export function Login() {
               <TextInput className={FIELD} value={name} onChange={(e) => setName(e.target.value)} placeholder="나" maxLength={10} autoComplete="nickname" />
             </Field>
             <p className="rounded-field bg-brand-soft px-4 py-3 text-[13px] leading-relaxed text-brand">
-              아직 서버에 연결하지 않아서 기록이 이 기기의 브라우저에만 저장돼요. 브라우저 데이터를 지우면 함께 사라져요.
+              기록이 이 기기의 브라우저에만 저장돼요.
             </p>
           </>
         ) : (
