@@ -12,7 +12,7 @@ export function Page({ title, right, children }: { title: ReactNode; right?: Rea
   return (
     <div className="mx-auto flex min-h-full max-w-[480px] flex-col gap-3 px-4 pb-[calc(env(safe-area-inset-bottom)+152px)] pt-[calc(env(safe-area-inset-top)+16px)]">
       <header className="flex h-11 items-center justify-between px-1">
-        <h1 className="text-[22px] font-bold">{title}</h1>
+        <h1 className="text-[22px] font-semibold">{title}</h1>
         {right}
       </header>
       {children}
@@ -26,7 +26,7 @@ export function Button({ tone = 'brand', full, className, ...p }: BtnProps) {
     <button
       {...p}
       className={cx(
-        'h-13 rounded-field px-5 text-[16px] font-semibold transition active:scale-[0.98] disabled:opacity-40',
+        'h-13 rounded-field px-5 text-[16px] font-semibold transition-[transform,background-color,opacity] duration-150 ease-out active:scale-[0.98] disabled:opacity-40',
         tone === 'brand' && 'bg-brand text-white',
         tone === 'soft' && 'bg-brand-soft text-brand',
         tone === 'plain' && 'bg-fill text-ink',
@@ -129,9 +129,9 @@ export function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boo
       aria-checked={on}
       aria-label={label}
       onClick={() => onChange(!on)}
-      className={cx('relative h-8 w-13 shrink-0 rounded-full transition', on ? 'bg-brand' : 'bg-line')}
+      className={cx('relative h-8 w-13 shrink-0 rounded-full transition-colors duration-150 ease-out', on ? 'bg-brand' : 'bg-line')}
     >
-      <span className={cx('absolute top-1 size-6 rounded-full bg-white shadow transition-all', on ? 'left-6' : 'left-1')} />
+      <span className={cx('absolute left-1 top-1 size-6 rounded-full bg-white shadow transition-transform duration-150 ease-out', on && 'translate-x-5')} />
     </button>
   )
 }
@@ -149,7 +149,7 @@ export function ProgressBar({ value, max, className }: { value: number; max: num
       aria-valuemax={100}
     >
       <div
-        className={cx('h-full rounded-full transition-all', over ? 'bg-danger' : ratio >= 0.8 ? 'bg-warn' : 'bg-brand')}
+        className={cx('h-full rounded-full transition-[width,background-color] duration-300 ease-out', over ? 'bg-danger' : ratio >= 0.8 ? 'bg-warn' : 'bg-brand')}
         style={{ width: `${Math.min(100, Math.max(ratio > 0 ? 3 : 0, ratio * 100))}%` }}
       />
     </div>
@@ -174,7 +174,7 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div className="relative flex max-h-[92dvh] w-full max-w-[480px] flex-col rounded-t-[28px] bg-card">
         <div className="flex items-center justify-between px-5 pb-2 pt-5">
-          <h2 className="text-[19px] font-bold">{title}</h2>
+          <h2 className="text-[19px] font-semibold">{title}</h2>
           <button onClick={onClose} aria-label="닫기" className="-mr-2 grid size-10 place-items-center rounded-full text-sub">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
               <path d="M6 6l12 12M18 6L6 18" />
@@ -212,7 +212,7 @@ export function ConfirmDialog({
     <div className="fixed inset-0 z-50 flex items-center justify-center px-8" role="alertdialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div className="relative w-full max-w-[320px] rounded-[24px] bg-card px-5 pb-5 pt-7">
-        <p className="text-center text-[17px] font-bold">{title}</p>
+        <p className="text-center text-[17px] font-semibold">{title}</p>
         <div className="mt-6 flex gap-2">
           <Button tone="plain" full onClick={onClose}>
             취소

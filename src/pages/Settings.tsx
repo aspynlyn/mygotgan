@@ -472,7 +472,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
   )
 }
 
-const H = ({ children }: { children: ReactNode }) => <h2 className="text-[17px] font-bold">{children}</h2>
+const H = ({ children }: { children: ReactNode }) => <h2 className="text-[17px] font-semibold">{children}</h2>
 const P = ({ children }: { children: ReactNode }) => <p className="mt-2 text-[13px] leading-relaxed text-sub">{children}</p>
 
 function RowButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {

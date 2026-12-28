@@ -36,7 +36,7 @@ export function Login() {
     <div className="mx-auto flex min-h-full max-w-[480px] flex-col justify-between px-6 pb-[calc(env(safe-area-inset-bottom)+24px)] pt-[calc(env(safe-area-inset-top)+72px)]">
       <div>
         <img src="/icon.svg" alt="" className="size-16 rounded-[18px]" />
-        <h1 className="mt-6 text-[28px] font-bold leading-tight">
+        <h1 className="mt-6 text-[28px] font-semibold leading-tight">
           {DEFAULT_APP_NAME}
           <br />
           <span className="text-sub">오늘 쓸 돈부터 알려줄게요</span>

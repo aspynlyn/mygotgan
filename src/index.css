@@ -17,11 +17,16 @@
   --color-brand-soft: #e9f0ff;
   --color-danger: #f04452;
   --color-danger-soft: #ffeeef;
+  /* 어두운 카드(오늘 쓸 돈) 위의 넘은 금액. #191f28 위에서 대비 4.5 이상 */
+  --color-danger-on-dark: #ff8a94;
   --color-good: #0e9f6e;
   --color-warn: #f59f00;
 
   --radius-card: 22px;
   --radius-field: 14px;
+
+  /* 움직임은 곡선 하나 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 html,
