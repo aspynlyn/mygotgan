@@ -5,7 +5,7 @@ import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { fetchAll } from '../../../src/lib/paging.ts'
 import { kstDate, periodOf } from '../../../src/lib/period.ts'
 import type { Account, AccountRole, Budget, Category, Tx } from '../../../src/lib/types.ts'
-import { alertFallbackRole, pickAccount } from '../_shared/accounts.ts'
+import { alertFallbackRole, pickAccount, pickMoimAccount } from '../_shared/accounts.ts'
 import { alreadyMessage, classifyChoices, classifyMessage, pickClassifyCategory, sameShopPending } from '../_shared/classify.ts'
 import { balanceOverwriteFilter, MERGE_WINDOW_MS, pickMergeTarget, planDeposit, requestClock, sameSender, withAlertBalance } from '../_shared/collect.ts'
 import { normalizeMerchant } from '../_shared/merchant.ts'
@@ -174,14 +174,17 @@ Deno.serve(async (req) => {
       toAccountId: r.to_account_id as string | null,
     }))
 
-    const { account, guessed: accountGuessed } = pickAccount(
-      accounts,
-      parsed.bank,
-      // 카드 결제는 카드 이름만 본다. 알림 전체를 보면 가게 이름이나 알림톡 제목('체크카드 국내 결제')에 잘못 걸린다.
-      parsed.kind === 'card' ? parsed.card : text,
-      alertFallbackRole(parsed.bank, parsed.kind === 'card'),
-      parsed.kind === 'card',
-    )
+    // 모임통장 알림톡은 찍힌 통장 이름으로, 카드 결제는 카드 이름만 보고 고른다. 알림 전체를 보면 가게·상대 이름이나
+    // 알림톡 제목('체크카드 국내 결제')에 잘못 걸린다.
+    const { account, guessed: accountGuessed } = parsed.kind === 'bank' && parsed.account
+      ? { account: pickMoimAccount(accounts, parsed.account), guessed: false }
+      : pickAccount(
+        accounts,
+        parsed.bank,
+        parsed.kind === 'card' ? parsed.card : text,
+        alertFallbackRole(parsed.bank, parsed.kind === 'card'),
+        parsed.kind === 'card',
+      )
     if (account && parsed.balance !== null) {
       // 저장된 잔액 시각이 이 요청보다 오래됐을 때만 바꾼다. 늦게 끝난 옛 요청이 최신 잔액을 덮지 않게.
       const { error: balErr } = await sb
@@ -203,6 +206,7 @@ Deno.serve(async (req) => {
         .eq('household_id', hid)
         .eq('source', 'notification')
         .eq('kind', 'expense')
+        .eq('pay_method', 'card')
         .eq('amount', parsed.amount)
         .eq('merchant', merchant)
         .is('canceled_at', null)
@@ -338,8 +342,9 @@ Deno.serve(async (req) => {
       else row.kind = 'transfer'
     } else if (rule?.action === 'category') {
       row.category_id = rule.categoryId
-    } else if (parsed.kind === 'bank') {
-      // 처음 보는 받는 곳으로 나간 계좌 출금은 지출인지 내 계좌 이동인지 사람이 골라야 한다
+    } else if (parsed.kind === 'bank' && account?.role !== 'couple') {
+      // 처음 보는 받는 곳으로 나간 계좌 출금은 지출인지 내 계좌 이동인지 사람이 골라야 한다.
+      // 커플통장에서 나간 돈은 별도 장부라 확인함에 올리지 않고 커플통장 지출로 둔다.
       row.review = true
     }
 
