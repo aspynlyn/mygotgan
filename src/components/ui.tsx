@@ -187,6 +187,45 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
   )
 }
 
+/** 가운데 뜨는 확인 창. 되돌리기 어려운 동작(로그아웃 등) 전에 한 번 묻는다. */
+export function ConfirmDialog({
+  open,
+  title,
+  confirmLabel,
+  onConfirm,
+  onClose,
+}: {
+  open: boolean
+  title: string
+  confirmLabel: string
+  onConfirm: () => void
+  onClose: () => void
+}) {
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [open, onClose])
+  if (!open) return null
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center px-8" role="alertdialog" aria-modal="true" aria-label={title}>
+      <div className="absolute inset-0 bg-black/40" onClick={onClose} />
+      <div className="relative w-full max-w-[320px] rounded-[24px] bg-card px-5 pb-5 pt-7">
+        <p className="text-center text-[17px] font-bold">{title}</p>
+        <div className="mt-6 flex gap-2">
+          <Button tone="plain" full onClick={onClose}>
+            취소
+          </Button>
+          <Button full onClick={onConfirm}>
+            {confirmLabel}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="py-8 text-center text-[15px] leading-relaxed text-sub">{children}</p>
 }
