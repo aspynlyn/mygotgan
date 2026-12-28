@@ -60,12 +60,41 @@ export function pickAccount<A extends AccountLike>(accounts: A[], bank: string, 
 }
 
 /**
+ * 알림에 찍힌 통장 글과 가장 잘 맞는 계좌. 계좌 이름·알림 구분 글 중
+ * 1) 글과 똑같은 것 2) 글 안에 들어 있는 것(긴 것 먼저) 3) 글을 품는 것(짧은 것 먼저) 순으로 고른다.
+ * 먼저 나온 계좌가 아니라 가장 잘 맞는 계좌를 고른다(부분 일치가 정확한 일치를 이기지 않게).
+ */
+function bestOverlap<A extends AccountLike>(list: A[], text: string): A | null {
+  const t = norm(text)
+  if (!t) return null
+  let best: { a: A; score: number } | null = null
+  for (const a of list) {
+    for (const raw of [a.name, a.matchText]) {
+      const x = raw ? norm(raw) : ''
+      if (!x) continue
+      const score = x === t ? 3000 : t.includes(x) ? 2000 + x.length : x.includes(t) ? 1000 - x.length : -1
+      if (score >= 0 && (!best || score > best.score)) best = { a, score }
+    }
+  }
+  return best?.a ?? null
+}
+
+/**
  * 모임통장 알림톡에 찍힌 통장 이름(예: '커플통장')으로 계좌를 고른다.
- * 계좌 이름이나 알림 구분 글이 통장 이름과 겹치는 계좌(한쪽이 다른 쪽을 품음), 없으면 커플 역할 계좌.
+ * 계좌 이름이나 알림 구분 글이 통장 이름과 가장 잘 맞는 계좌, 없으면 커플 역할 계좌.
  */
 export function pickMoimAccount<A extends AccountLike>(accounts: A[], moimName: string): A | null {
   const live = accounts.filter((a) => !a.archived)
-  const m = norm(moimName)
-  const overlap = (s?: string) => !!s && !!m && (norm(s).includes(m) || m.includes(norm(s)))
-  return live.find((a) => overlap(a.name) || overlap(a.matchText)) ?? live.find((a) => a.role === 'couple') ?? null
+  return bestOverlap(live, moimName) ?? live.find((a) => a.role === 'couple') ?? null
+}
+
+/**
+ * 토스 입금 알림의 받는 통장(→ 뒤 글)으로 계좌를 고른다. 못 고르면 null(그때는 pickAccount 로 짐작한다).
+ * 1) 받는 통장이 '내 토스뱅크 통장'(모임통장이 아닌 내 개인 통장)이면 토스뱅크 생활비 계좌
+ * 2) 토스뱅크 계좌 중 계좌 이름이나 알림 구분 글이 받는 통장 글과 가장 잘 맞는 계좌
+ */
+export function pickDepositAccount<A extends AccountLike>(accounts: A[], target: string): A | null {
+  const toss = accounts.filter((a) => !a.archived && !!a.bank && norm(a.bank).includes('토스'))
+  if (norm(target) === norm('내 토스뱅크 통장')) return toss.find((a) => a.role === 'living') ?? null
+  return bestOverlap(toss, target)
 }

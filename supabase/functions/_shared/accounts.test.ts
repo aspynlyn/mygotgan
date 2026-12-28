@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { alertFallbackRole, pickAccount, pickMoimAccount, resolveAccount } from './accounts'
+import { alertFallbackRole, pickAccount, pickDepositAccount, pickMoimAccount, resolveAccount } from './accounts'
 
 const a = (id: string, role: string, bank: string, matchText = '') => ({ id, role, bank, matchText, archived: false })
 const accounts = [a('nh', 'salary', '농협'), a('toss', 'living', '토스뱅크'), a('moim', 'couple', '토스뱅크', '모임통장'), a('park', 'emergency', '')]
@@ -92,5 +92,23 @@ describe('pickMoimAccount: 모임통장 알림톡의 통장 이름', () => {
   })
   it('맞는 계좌도 커플 계좌도 없으면 null(생활비로 잡지 않는다)', () => {
     expect(pickMoimAccount([n('toss', 'living', '토스 생활비통장')], '여행모임')).toBeNull()
+  })
+})
+
+describe('pickDepositAccount: 토스 입금의 받는 통장', () => {
+  const n = (id: string, role: string, bank: string, name: string, matchText = '') => ({ id, role, bank, name, matchText, archived: false })
+  const preset = [n('nh', 'salary', '농협', '농협 월급통장'), n('toss', 'living', '토스뱅크', '토스 생활비통장'), n('couple', 'couple', '토스뱅크', '커플통장'), n('park', 'emergency', '', '파킹통장')]
+  it('내 토스뱅크 통장은 생활비', () => expect(pickDepositAccount(preset, '내 토스뱅크 통장')?.id).toBe('toss'))
+  it('받는 통장 글이 계좌 이름과 겹치면 그 계좌', () => expect(pickDepositAccount(preset, '커플통장')?.id).toBe('couple'))
+  it('구분 글과 겹쳐도 그 계좌', () => expect(pickDepositAccount([n('toss', 'living', '토스뱅크', '토스 생활비통장'), n('c', 'couple', '토스뱅크', '우리', '여행모임')], '여행모임 모임통장')?.id).toBe('c'))
+  it('모르는 통장 글이면 null(짐작은 pickAccount 가 한다)', () => expect(pickDepositAccount(preset, '처음 보는 통장')).toBeNull())
+  it('토스뱅크 생활비 계좌가 없으면 null', () => expect(pickDepositAccount([n('nh', 'salary', '농협', '농협 월급통장')], '내 토스뱅크 통장')).toBeNull())
+  it('정확히 같은 구분 글이 일부만 겹치는 이름을 이긴다', () => {
+    const list = [n('toss', 'living', '토스뱅크', '생활비'), n('c', 'couple', '토스뱅크', '둘이', '우리생활비')]
+    expect(pickDepositAccount(list, '우리생활비')?.id).toBe('c')
+  })
+  it('다른 계좌 이름이 짧게 겹쳐도 내 토스뱅크 통장은 생활비', () => {
+    const list = [n('toss', 'living', '토스뱅크', '생활비통장'), n('c', 'couple', '토스뱅크', '토스')]
+    expect(pickDepositAccount(list, '내 토스뱅크 통장')?.id).toBe('toss')
   })
 })

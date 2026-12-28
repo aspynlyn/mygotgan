@@ -5,7 +5,7 @@ import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { fetchAll } from '../../../src/lib/paging.ts'
 import { kstDate, periodOf } from '../../../src/lib/period.ts'
 import type { Account, AccountRole, Budget, Category, Tx } from '../../../src/lib/types.ts'
-import { alertFallbackRole, pickAccount, pickMoimAccount } from '../_shared/accounts.ts'
+import { alertFallbackRole, pickAccount, pickDepositAccount, pickMoimAccount } from '../_shared/accounts.ts'
 import { alreadyMessage, classifyChoices, classifyMessage, pickClassifyCategory, sameShopPending } from '../_shared/classify.ts'
 import { balanceOverwriteFilter, MERGE_WINDOW_MS, pickMergeTarget, planDeposit, requestClock, sameSender, withAlertBalance } from '../_shared/collect.ts'
 import { normalizeMerchant } from '../_shared/merchant.ts'
@@ -176,8 +176,12 @@ Deno.serve(async (req) => {
 
     // 모임통장 알림톡은 찍힌 통장 이름으로, 카드 결제는 카드 이름만 보고 고른다. 알림 전체를 보면 가게·상대 이름이나
     // 알림톡 제목('체크카드 국내 결제')에 잘못 걸린다.
+    const depositTo = parsed.kind === 'bank' && parsed.target ? pickDepositAccount(accounts, parsed.target) : null
     const { account, guessed: accountGuessed } = parsed.kind === 'bank' && parsed.account
       ? { account: pickMoimAccount(accounts, parsed.account), guessed: false }
+      : depositTo
+      // 토스 입금의 받는 통장 글로 계좌가 정해지면 짐작이 아니다(내 토스뱅크 통장 = 생활비)
+      ? { account: depositTo, guessed: false }
       : pickAccount(
         accounts,
         parsed.bank,
