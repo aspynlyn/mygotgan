@@ -4,8 +4,8 @@
 export type Parsed =
   /** 카드 결제·취소. card 는 알림 끝 괄호 안의 카드 이름(계좌 구분에 쓴다) */
   | { kind: 'card'; bank: string; card: string; amount: number; merchant: string; balance: number | null; date: string; cancel: boolean }
-  /** 계좌 입출금. counterparty 는 받는 곳(출금) 또는 보낸 곳(입금). account 는 알림에 찍힌 내 통장 이름(모임통장 알림톡) */
-  | { kind: 'bank'; bank: string; direction: 'in' | 'out'; amount: number; counterparty: string; balance: number | null; date: string; account?: string }
+  /** 계좌 입출금. counterparty 는 받는 곳(출금) 또는 보낸 곳(입금). account 는 알림에 찍힌 내 통장 이름(모임통장 알림톡), target 은 토스 입금의 받는 통장(→ 뒤) */
+  | { kind: 'bank'; bank: string; direction: 'in' | 'out'; amount: number; counterparty: string; balance: number | null; date: string; account?: string; target?: string }
   | { kind: 'ignored' }
   | { kind: 'unparsed' }
 
@@ -115,7 +115,7 @@ export function parseNotification(text: string, today: string): Parsed {
   // 토스 입금: "1원 입금 보낸사람 → 내 토스뱅크 통장"
   const tin = t.match(/([\d,]+)원 ?입금 (.+?) → (.+)$/)
   if (tin) {
-    return { kind: 'bank', bank: '토스뱅크', direction: 'in', amount: num(tin[1]), counterparty: tin[2].trim(), balance: null, date: today }
+    return { kind: 'bank', bank: '토스뱅크', direction: 'in', amount: num(tin[1]), counterparty: tin[2].trim(), balance: null, date: today, target: tin[3].trim() }
   }
 
   // 결제·출금처럼 보이지만 형식을 모르는 알림. 토스페이(출금 계좌 | 가게)는 연결 계좌 알림과 겹쳐서 일부러 여기로 보낸다.
