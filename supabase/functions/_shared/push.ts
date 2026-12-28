@@ -5,3 +5,9 @@ export function pushUrl(o: { review: boolean; expense: boolean; categorized: boo
   if (o.review || (o.expense && !o.categorized && !o.inCouple)) return '/#/records?inbox=1'
   return '/'
 }
+
+/** 확인 필요 입금 알림 문장. 예: "30,000원 입금(홍길동) 확인함에 넣었어요." */
+export function depositReviewMessage(amount: number, sender: string): string {
+  const who = sender.trim() ? `(${sender.trim()})` : ''
+  return `${amount.toLocaleString('ko-KR')}원 입금${who} 확인함에 넣었어요.`
+}
