@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Button, Card, Chip, Page, Segmented, TextInput } from '../components/ui'
+import { Button, Card, Chip, ConfirmDialog, Page, Segmented, TextInput } from '../components/ui'
 import { db } from '../data'
 import { currentSubscription, isStandalone, pushSupported, subscribePush, toKeys } from '../lib/push'
 import { GROUP_LABEL, GROUPS, ROLE_LABEL, ROLES, type AccountRole, type GroupKey } from '../lib/types'
@@ -10,6 +10,7 @@ const START_DAYS = [1, 10, 15, 20, 25]
 export function Settings() {
   const { household, people, members, multi, categories, me } = useData()
   const s = useStore()
+  const [leaving, setLeaving] = useState(false)
   const [groupKey, setGroupKey] = useState<GroupKey>('living')
   const customDay = !START_DAYS.includes(household.startDay)
   const [custom, setCustom] = useState(customDay)
@@ -131,30 +132,36 @@ export function Settings() {
       {db.createCollectToken && db.collectUrl && <CollectCard url={db.collectUrl} create={db.createCollectToken.bind(db)} />}
       {db.savePushSubscription && <PushCard householdId={household.id} memberId={me.id} />}
 
-      <Card>
-        <H>저장 위치</H>
-        <P>
-          {db.mode === 'local'
-            ? '이 기기의 브라우저에만 저장하고 있어요. 서버에 연결하면 다른 기기에서도 볼 수 있어요.'
-            : '서버에 저장하고 있어요.'}
-        </P>
-        <div className="mt-4 flex flex-col gap-2">
-          {db.mode === 'local' && (
-            <Button
-              tone="danger"
-              full
-              onClick={() => {
-                if (confirm('이 기기에 저장된 기록과 예산을 모두 지우고 처음 상태로 돌릴까요?')) void s.resetLocal()
-              }}
-            >
-              처음 상태로 되돌리기
-            </Button>
-          )}
-          <Button tone="plain" full onClick={() => void s.signOut()}>
-            로그아웃
+      {db.mode === 'local' && (
+        <Card>
+          <H>저장 위치</H>
+          <P>이 기기의 브라우저에만 저장하고 있어요. 서버에 연결하면 다른 기기에서도 볼 수 있어요.</P>
+          <Button
+            tone="danger"
+            full
+            className="mt-4"
+            onClick={() => {
+              if (confirm('이 기기에 저장된 기록과 예산을 모두 지우고 처음 상태로 돌릴까요?')) void s.resetLocal()
+            }}
+          >
+            처음 상태로 되돌리기
           </Button>
-        </div>
-      </Card>
+        </Card>
+      )}
+
+      <button className="self-start px-1 py-3 text-[14px] text-faint" onClick={() => setLeaving(true)}>
+        로그아웃
+      </button>
+      <ConfirmDialog
+        open={leaving}
+        title="로그아웃할까요?"
+        confirmLabel="로그아웃"
+        onClose={() => setLeaving(false)}
+        onConfirm={() => {
+          setLeaving(false)
+          void s.signOut()
+        }}
+      />
     </Page>
   )
 }
