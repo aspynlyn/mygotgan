@@ -10,7 +10,7 @@ import { alreadyMessage, classifyChoices, classifyMessage, pickClassifyCategory,
 import { balanceOverwriteFilter, MERGE_WINDOW_MS, pickMergeTarget, planDeposit, requestClock, sameSender, withAlertBalance } from '../_shared/collect.ts'
 import { normalizeMerchant } from '../_shared/merchant.ts'
 import { paymentNotice } from '../_shared/notice.ts'
-import { pushUrl } from '../_shared/push.ts'
+import { depositReviewMessage, pushUrl } from '../_shared/push.ts'
 import { sendPush } from './push.ts'
 import { parseNotification } from '../_shared/parse.ts'
 import { canReplaceRule, matchRule, ruleForDirection } from '../_shared/rules.ts'
@@ -324,7 +324,10 @@ Deno.serve(async (req) => {
           merchant: normalizeMerchant(parsed.counterparty), pay_method: 'transfer', review: true,
         })
         await inbox('review', tx.id)
-        return json(200, { status: 'review' })
+        // 확인함에서 골라야 하는 입금이라 알림으로 알려 준다(누르면 확인함)
+        const message = depositReviewMessage(parsed.amount, normalizeMerchant(parsed.counterparty))
+        notify(message, '/#/records?inbox=1')
+        return json(200, { status: 'review', message })
       }
       await inbox('deposit')
       return json(200, { status: 'deposit' })
