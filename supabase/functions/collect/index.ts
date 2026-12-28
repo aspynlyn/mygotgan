@@ -174,7 +174,14 @@ Deno.serve(async (req) => {
       toAccountId: r.to_account_id as string | null,
     }))
 
-    const { account, guessed: accountGuessed } = pickAccount(accounts, parsed.bank, text, alertFallbackRole(parsed.bank, parsed.kind === 'card'))
+    const { account, guessed: accountGuessed } = pickAccount(
+      accounts,
+      parsed.bank,
+      // 카드 결제는 카드 이름만 본다. 알림 전체를 보면 가게 이름이나 알림톡 제목('체크카드 국내 결제')에 잘못 걸린다.
+      parsed.kind === 'card' ? parsed.card : text,
+      alertFallbackRole(parsed.bank, parsed.kind === 'card'),
+      parsed.kind === 'card',
+    )
     if (account && parsed.balance !== null) {
       // 저장된 잔액 시각이 이 요청보다 오래됐을 때만 바꾼다. 늦게 끝난 옛 요청이 최신 잔액을 덮지 않게.
       const { error: balErr } = await sb
