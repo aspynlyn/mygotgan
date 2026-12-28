@@ -40,6 +40,11 @@ export class SupabaseAdapter implements DataAdapter {
       .upsert({ household_id: householdId, member_id: memberId, endpoint: keys.endpoint, p256dh: keys.p256dh, auth: keys.auth }, { onConflict: 'endpoint' })
     if (error) throw error
   }
+  async testPush() {
+    const { data, error } = await this.sb.functions.invoke('push-test', { method: 'POST' })
+    if (error) throw error
+    return (data as { results: { host: string; status: number | null; detail: string }[] }).results
+  }
   async removePushSubscription(endpoint: string) {
     const { error } = await this.sb.from('push_subscriptions').delete().eq('endpoint', endpoint)
     if (error) throw error

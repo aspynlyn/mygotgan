@@ -377,6 +377,27 @@ function PushCard({ householdId, memberId }: { householdId: string; memberId: st
     }
   }
 
+  const [test, setTest] = useState<string | null>(null)
+  const sendTest = async () => {
+    setBusy(true)
+    setTest(null)
+    try {
+      const r = await db.testPush!()
+      if (!r.length) setTest('저장된 기기가 없어요. 알림을 껐다가 다시 켜 주세요.')
+      else
+        setTest(
+          r
+            .map((x) => (x.status && x.status < 300 ? `보냈어요(${x.host} ${x.status})` : `못 보냈어요(${x.host || '서버'} ${x.status ?? ''} ${x.detail})`))
+            .join('\n'),
+        )
+    } catch (e) {
+      console.error(e)
+      setTest(`못 보냈어요(${e instanceof Error ? e.message : String(e)})`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const turnOff = async () => {
     setBusy(true)
     setErr(null)
@@ -403,8 +424,16 @@ function PushCard({ householdId, memberId }: { householdId: string; memberId: st
       {state === 'off' && <P>기록할 때마다 이 기기로 알림을 보내요.</P>}
       {state === 'on' && <P>이 기기로 알림을 받아요. 단축어의 알림 띄우기는 지워도 돼요.</P>}
       {err && <p className="mt-2 text-[13px] text-danger">{err}</p>}
+      {state === 'on' && (
+        <>
+          <Button tone="soft" full className="mt-3" disabled={busy} onClick={() => void sendTest()}>
+            시험 알림 보내기
+          </Button>
+          {test && <p className="mt-2 whitespace-pre-line break-all text-[13px] text-sub">{test}</p>}
+        </>
+      )}
       {(state === 'off' || state === 'on') && (
-        <Button tone="soft" full className="mt-3" disabled={busy} onClick={() => void (state === 'on' ? turnOff() : turnOn())}>
+        <Button tone={state === 'on' ? 'plain' : 'soft'} full className={state === 'on' ? 'mt-2' : 'mt-3'} disabled={busy} onClick={() => void (state === 'on' ? turnOff() : turnOn())}>
           {state === 'on' ? '알림 끄기' : '결제 알림 받기'}
         </Button>
       )}

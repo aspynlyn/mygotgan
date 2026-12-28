@@ -33,6 +33,8 @@ export interface DataAdapter {
   collectUrl?: string
   /** supabase 전용: 이 기기의 결제 알림(웹 푸시) 구독을 저장한다. 같은 기기는 한 줄로 덮어쓴다. */
   savePushSubscription?(householdId: string, memberId: string, keys: PushKeys): Promise<void>
+  /** supabase 전용: 본인 기기들로 시험 알림을 보내고 기기별 결과(푸시 서버 응답 코드)를 받는다 */
+  testPush?(): Promise<{ host: string; status: number | null; detail: string }[]>
   /** supabase 전용: 이 기기의 결제 알림 구독을 지운다 */
   removePushSubscription?(endpoint: string): Promise<void>
   /** local 전용: 이 기기의 데이터를 모두 지운다 */
