@@ -87,7 +87,7 @@ export function Records() {
       </Card>
 
       {multi && (
-        <div className="-mx-4 flex gap-2 overflow-x-auto px-4">
+        <div className="-mx-4 flex gap-2 overflow-x-auto overscroll-x-contain px-4">
           {[{ id: null as string | null, name: '모두' }, ...columns].map((m) => (
             <button
               key={m.id ?? 'all'}

@@ -181,7 +181,7 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
             </svg>
           </button>
         </div>
-        <div className="overflow-y-auto px-5 pb-[calc(env(safe-area-inset-bottom)+20px)]">{children}</div>
+        <div className="overflow-y-auto overflow-x-hidden overscroll-contain px-5 pb-[calc(env(safe-area-inset-bottom)+20px)]">{children}</div>
       </div>
     </div>
   )
