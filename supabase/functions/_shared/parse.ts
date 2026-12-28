@@ -4,8 +4,8 @@
 export type Parsed =
   /** 카드 결제·취소. card 는 알림 끝 괄호 안의 카드 이름(계좌 구분에 쓴다) */
   | { kind: 'card'; bank: string; card: string; amount: number; merchant: string; balance: number | null; date: string; cancel: boolean }
-  /** 계좌 입출금. counterparty 는 받는 곳(출금) 또는 보낸 곳(입금) */
-  | { kind: 'bank'; bank: string; direction: 'in' | 'out'; amount: number; counterparty: string; balance: number | null; date: string }
+  /** 계좌 입출금. counterparty 는 받는 곳(출금) 또는 보낸 곳(입금). account 는 알림에 찍힌 내 통장 이름(모임통장 알림톡) */
+  | { kind: 'bank'; bank: string; direction: 'in' | 'out'; amount: number; counterparty: string; balance: number | null; date: string; account?: string }
   | { kind: 'ignored' }
   | { kind: 'unparsed' }
 
@@ -92,6 +92,23 @@ export function parseNotification(text: string, today: string): Parsed {
       balance: num(tossFront[5]),
       date: today,
       cancel: !!tossFront[2] || /결제 ?취소|승인 ?취소/.test(t),
+    }
+  }
+
+  // 토스뱅크 모임통장 출금 알림톡(다른 모임원이 보낼 때도 온다):
+  // "[출금 안내] 커플통장 모임통장에서 86,000원이 출금됐어요. 12/20 01:25 김철수 거래한 모임원 : 홍*동"
+  const moimOut = t.match(/\[출금 안내\] (.+?) 모임통장에서 ([\d,]+)원이 출금됐어요\.? (\d{1,2})\/(\d{1,2}) \d{1,2}:\d{2} (.+?)(?: 거래한 모임원 ?:.*)?$/)
+  // 받는 사람 줄이 빠져 '거래한 모임원'을 받는 사람으로 읽는 경우는 읽지 않는다
+  if (moimOut && !/^거래한 모임원/.test(moimOut[5].trim())) {
+    return {
+      kind: 'bank',
+      bank: '토스뱅크',
+      direction: 'out',
+      amount: num(moimOut[2]),
+      counterparty: moimOut[5].trim(),
+      balance: null,
+      date: withYear(Number(moimOut[3]), Number(moimOut[4]), today),
+      account: moimOut[1].trim(),
     }
   }
 

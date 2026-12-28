@@ -92,6 +92,23 @@ describe('parseNotification', () => {
     expect(parseNotification(text, today)).toMatchObject({ kind: 'card', card: '커플통장 카드', merchant: '기프트카드 | 온라인' })
   })
 
+  it('모임통장 출금 알림톡: 받는 사람, 통장 이름, 날짜를 읽는다', () => {
+    const text = '토스뱅크\n[출금 안내]\n커플통장 모임통장에서 86,000원이 출금됐어요.\n12/20 01:25\n김철수\n거래한 모임원 : 홍*동'
+    expect(parseNotification(text, today)).toEqual({
+      kind: 'bank', bank: '토스뱅크', direction: 'out', amount: 86000, counterparty: '김철수', balance: null, date: '2026-12-20', account: '커플통장',
+    })
+  })
+
+  it('모임통장 출금 알림톡: 모임원 줄이 없어도 읽는다', () => {
+    const text = '[출금 안내]\n커플통장 모임통장에서 10,000원이 출금됐어요.\n12/20 01:51\n이영희'
+    expect(parseNotification(text, today)).toMatchObject({ kind: 'bank', direction: 'out', amount: 10000, counterparty: '이영희', account: '커플통장' })
+  })
+
+  it('모임통장 출금 알림톡: 받는 사람 줄이 없으면 읽지 않는다', () => {
+    const text = '[출금 안내]\n커플통장 모임통장에서 10,000원이 출금됐어요.\n12/20 01:51\n거래한 모임원 : 홍*동'
+    expect(parseNotification(text, today)).toEqual({ kind: 'unparsed' })
+  })
+
   it('토스페이(출금 계좌 | 가게)는 연결 계좌 알림과 겹쳐서 읽지 않는다', () => {
     expect(parseNotification('50,000원 결제\nKB국민은행 | 토스페이먼츠', today)).toEqual({ kind: 'unparsed' })
   })

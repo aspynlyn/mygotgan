@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { alertFallbackRole, pickAccount, resolveAccount } from './accounts'
+import { alertFallbackRole, pickAccount, pickMoimAccount, resolveAccount } from './accounts'
 
 const a = (id: string, role: string, bank: string, matchText = '') => ({ id, role, bank, matchText, archived: false })
 const accounts = [a('nh', 'salary', '농협'), a('toss', 'living', '토스뱅크'), a('moim', 'couple', '토스뱅크', '모임통장'), a('park', 'emergency', '')]
@@ -73,5 +73,24 @@ describe('pickAccount: 카드 이름에 계좌 이름이 찍힐 때(byName)', ()
   it('입출금 알림(byName 꺼짐)은 이름으로 고르지 않는다', () => {
     const nh = [n('nh', 'salary', '농협', '농협 월급통장'), n('park', 'emergency', '농협', '파킹통장')]
     expect(pickAccount(nh, '농협', '농협 출금5,000원 12/28 12:00 302-****-0000-01 파킹통장 잔액12,000원', 'salary').account?.id).toBe('nh')
+  })
+  it('모임통장 출금 알림톡(통장 이름 커플통장, 짐작 역할 couple)은 커플통장', () => {
+    expect(pickAccount(preset, '토스뱅크', '커플통장', 'couple', true)).toEqual({ account: preset[2], guessed: false })
+  })
+})
+
+describe('pickMoimAccount: 모임통장 알림톡의 통장 이름', () => {
+  const n = (id: string, role: string, name: string, matchText = '') => ({ id, role, bank: '토스뱅크', name, matchText, archived: false })
+  it('계좌 이름이 같으면 그 계좌', () => {
+    expect(pickMoimAccount([n('toss', 'living', '토스 생활비통장'), n('c', 'couple', '커플통장')], '커플통장')?.id).toBe('c')
+  })
+  it('커플통장 구분 글이 커플통장 카드여도 커플통장', () => {
+    expect(pickMoimAccount([n('toss', 'living', '토스 생활비통장'), n('c', 'couple', '둘이 통장', '커플통장 카드')], '커플통장')?.id).toBe('c')
+  })
+  it('이름이 안 맞으면 커플 역할 계좌', () => {
+    expect(pickMoimAccount([n('toss', 'living', '토스 생활비통장'), n('c', 'couple', '우리 돈')], '여행모임')?.id).toBe('c')
+  })
+  it('맞는 계좌도 커플 계좌도 없으면 null(생활비로 잡지 않는다)', () => {
+    expect(pickMoimAccount([n('toss', 'living', '토스 생활비통장')], '여행모임')).toBeNull()
   })
 })
