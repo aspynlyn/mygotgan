@@ -28,7 +28,7 @@ describe('parseNotification', () => {
 
   it('토스 입금: 보낸 사람을 읽는다', () => {
     expect(parseNotification('1원 입금\n홍길동 → 내 토스뱅크 통장', today)).toEqual({
-      kind: 'bank', bank: '토스뱅크', direction: 'in', amount: 1, counterparty: '홍길동', balance: null, date: today,
+      kind: 'bank', bank: '토스뱅크', direction: 'in', amount: 1, counterparty: '홍길동', balance: null, date: today, target: '내 토스뱅크 통장',
     })
   })
 
