@@ -1,13 +1,14 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Button, Card, Chip, Page, Segmented, TextInput } from '../components/ui'
 import { db } from '../data'
+import { currentSubscription, isStandalone, pushSupported, subscribePush, toKeys } from '../lib/push'
 import { GROUP_LABEL, GROUPS, ROLE_LABEL, ROLES, type AccountRole, type GroupKey } from '../lib/types'
 import { useData, useStore, type RuleTarget } from '../store'
 
 const START_DAYS = [1, 10, 15, 20, 25]
 
 export function Settings() {
-  const { household, people, members, multi, categories } = useData()
+  const { household, people, members, multi, categories, me } = useData()
   const s = useStore()
   const [groupKey, setGroupKey] = useState<GroupKey>('living')
   const customDay = !START_DAYS.includes(household.startDay)
@@ -128,6 +129,7 @@ export function Settings() {
       <RulesCard />
 
       {db.createCollectToken && db.collectUrl && <CollectCard url={db.collectUrl} create={db.createCollectToken.bind(db)} />}
+      {db.savePushSubscription && <PushCard householdId={household.id} memberId={me.id} />}
 
       <Card>
         <H>저장 위치</H>
@@ -325,6 +327,80 @@ function RulesCard() {
         </Button>
       </form>
       {msg && <P>{msg}</P>}
+    </Card>
+  )
+}
+
+/** 결제 알림을 이 기기의 마이곳간 앱 알림(웹 푸시)으로 받기. 누르면 마이곳간이 열린다. */
+function PushCard({ householdId, memberId }: { householdId: string; memberId: string }) {
+  const [state, setState] = useState<'loading' | 'unsupported' | 'denied' | 'off' | 'on'>('loading')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!pushSupported() || !isStandalone()) return setState('unsupported')
+    if (Notification.permission === 'denied') return setState('denied')
+    // 이 기기 구독이 있으면 지금 계정으로 다시 저장해 둔다(지난번 저장이 실패했어도 켜진 표시와 실제가 맞게)
+    void (async () => {
+      try {
+        const sub = await currentSubscription()
+        if (!sub || Notification.permission !== 'granted') return setState('off')
+        await db.savePushSubscription!(householdId, memberId, toKeys(sub))
+        setState('on')
+      } catch (e) {
+        console.error(e)
+        setState('off')
+      }
+    })()
+  }, [householdId, memberId])
+
+  const turnOn = async () => {
+    setBusy(true)
+    setErr(null)
+    try {
+      const keys = await subscribePush()
+      if (!keys) return setState(Notification.permission === 'denied' ? 'denied' : 'off')
+      await db.savePushSubscription!(householdId, memberId, keys)
+      setState('on')
+    } catch (e) {
+      console.error(e)
+      setErr('알림을 켜지 못했어요. 잠시 뒤에 다시 해 주세요.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const turnOff = async () => {
+    setBusy(true)
+    setErr(null)
+    try {
+      const sub = await currentSubscription()
+      if (sub) {
+        await db.removePushSubscription!(sub.endpoint)
+        await sub.unsubscribe()
+      }
+      setState('off')
+    } catch (e) {
+      console.error(e)
+      setErr('알림을 끄지 못했어요. 잠시 뒤에 다시 해 주세요.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card>
+      <H>결제 알림</H>
+      {state === 'unsupported' && <P>홈 화면에 추가한 마이곳간에서 켤 수 있어요.</P>}
+      {state === 'denied' && <P>알림이 꺼져 있어요. 아이폰 설정 → 알림 → 마이곳간에서 허용해 주세요.</P>}
+      {state === 'off' && <P>기록할 때마다 이 기기로 마이곳간 알림을 보내요. 누르면 마이곳간이 열려요.</P>}
+      {state === 'on' && <P>이 기기로 결제 알림을 받아요. 단축어의 알림 띄우기 동작은 지워도 돼요.</P>}
+      {err && <p className="mt-2 text-[13px] text-danger">{err}</p>}
+      {(state === 'off' || state === 'on') && (
+        <Button tone="soft" full className="mt-3" disabled={busy} onClick={() => void (state === 'on' ? turnOff() : turnOn())}>
+          {state === 'on' ? '알림 끄기' : '결제 알림 받기'}
+        </Button>
+      )}
     </Card>
   )
 }
