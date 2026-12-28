@@ -28,6 +28,8 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // 결제 알림(웹 푸시)을 받고 누르면 앱을 여는 처리
+        importScripts: ['push-sw.js'],
         globPatterns: ['**/*.{js,css,html,svg,png}'],
         // 글꼴 조각은 90개가 넘어서 미리 받지 않고, 쓰인 것만 캐시한다.
         runtimeCaching: [

@@ -1,4 +1,5 @@
 import type { AuthUser, Household, Snapshot, TableName, Tables } from '../lib/types'
+import type { PushKeys } from '../lib/push'
 
 export interface NewHousehold {
   appName: string
@@ -30,6 +31,10 @@ export interface DataAdapter {
   createCollectToken?(): Promise<string>
   /** supabase 전용: 단축어가 알림을 보낼 주소 */
   collectUrl?: string
+  /** supabase 전용: 이 기기의 결제 알림(웹 푸시) 구독을 저장한다. 같은 기기는 한 줄로 덮어쓴다. */
+  savePushSubscription?(householdId: string, memberId: string, keys: PushKeys): Promise<void>
+  /** supabase 전용: 이 기기의 결제 알림 구독을 지운다 */
+  removePushSubscription?(endpoint: string): Promise<void>
   /** local 전용: 이 기기의 데이터를 모두 지운다 */
   reset?(): Promise<void>
 }

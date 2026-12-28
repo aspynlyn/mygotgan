@@ -10,6 +10,8 @@ import { alreadyMessage, classifyChoices, classifyMessage, pickClassifyCategory,
 import { balanceOverwriteFilter, MERGE_WINDOW_MS, pickMergeTarget, planDeposit, requestClock, sameSender, withAlertBalance } from '../_shared/collect.ts'
 import { normalizeMerchant } from '../_shared/merchant.ts'
 import { paymentNotice } from '../_shared/notice.ts'
+import { pushUrl } from '../_shared/push.ts'
+import { sendPush } from './push.ts'
 import { parseNotification } from '../_shared/parse.ts'
 import { canReplaceRule, matchRule, ruleForDirection } from '../_shared/rules.ts'
 
@@ -142,6 +144,14 @@ Deno.serve(async (req) => {
     if (error) throw error
   }
 
+  // 기록 결과를 마이곳간 앱 알림(웹 푸시)으로도 보낸다. 단축어 응답을 늦추지 않게 응답 뒤에 보낸다.
+  const notify = (body: string, url: string) => {
+    const p = sendPush(sb, hid, key.member_id as string, { title: '마이곳간', body, url })
+    const rt = (globalThis as { EdgeRuntime?: { waitUntil(p: Promise<unknown>): void } }).EdgeRuntime
+    if (rt) rt.waitUntil(p)
+    else void p
+  }
+
   try {
     const since = new Date(nowMs - DUP_WINDOW_MS).toISOString()
     const { data: dup, error: dupErr } = await sb.from('inbox').select('id').eq('household_id', hid).eq('text', text).gte('received_at', since).limit(1)
@@ -222,7 +232,9 @@ Deno.serve(async (req) => {
       if (error) throw error
       if (!hit?.length) {
         await inbox('unparsed')
-        return json(200, { status: 'unparsed', message: `${won(parsed.amount)}(${merchant}) 취소 알림을 받았는데 취소할 결제를 못 찾았어요.` })
+        const message = `${won(parsed.amount)}(${merchant}) 취소 알림을 받았는데 취소할 결제를 못 찾았어요.`
+        notify(message, '/#/records')
+        return json(200, { status: 'unparsed', message })
       }
       const { error: upErr } = await sb.from('transactions').update({ canceled_at: clock.at }).eq('id', hit[0].id)
       if (upErr) throw upErr
@@ -234,7 +246,9 @@ Deno.serve(async (req) => {
         .eq('offset_of', hit[0].id)
       if (dutchErr) console.error('dutch unlink failed', dutchErr)
       await inbox('canceled', hit[0].id as string)
-      return json(200, { status: 'canceled', message: `${won(parsed.amount)}(${merchant}) 결제가 취소돼서 합계에서 뺐어요.` })
+      const message = `${won(parsed.amount)}(${merchant}) 결제가 취소돼서 합계에서 뺐어요.`
+      notify(message, '/')
+      return json(200, { status: 'canceled', message })
     }
 
     // 입금: 같은 금액의 내 계좌 이동 반대편이면 먼저 합친다. 짝이 없을 때만 규칙(수입)을 본다.
@@ -299,7 +313,9 @@ Deno.serve(async (req) => {
           merchant: normalizeMerchant(parsed.counterparty), pay_method: 'transfer',
         })
         await inbox('recorded', tx.id)
-        return json(200, { status: 'recorded', message: `수입 ${won(parsed.amount)} 기록했어요.` })
+        const message = `수입 ${won(parsed.amount)} 기록했어요.`
+        notify(message, '/')
+        return json(200, { status: 'recorded', message })
       }
       if (plan === 'review') {
         // 월급인지 더치페이인지 내 계좌에서 온 돈인지는 확인함에서 고른다. 확인 전에는 어떤 합계에도 넣지 않는다(calc.ts).
@@ -408,6 +424,7 @@ Deno.serve(async (req) => {
         res.choices = choices
       }
     }
+    notify(message, pushUrl({ review: !!row.review, expense: tx.kind === 'expense', categorized: !!tx.categoryId, inCouple: account?.role === 'couple' }))
     return json(200, res)
   } catch (e) {
     console.error(e)
