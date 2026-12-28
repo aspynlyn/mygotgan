@@ -123,9 +123,9 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
             placeholder="0"
             aria-label="금액"
             autoFocus={!editing}
-            className="w-full min-w-0 bg-transparent text-[32px] font-bold"
+            className="w-full min-w-0 bg-transparent text-[32px] font-semibold"
           />
-          <span className="text-[22px] font-bold">원</span>
+          <span className="text-[22px] font-semibold">원</span>
         </div>
 
         <Field label="날짜">

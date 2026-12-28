@@ -93,7 +93,7 @@ export function Budget() {
           <Card>
             <div className="text-[14px] font-semibold text-sub">아직 정하지 않은 돈</div>
             <div
-              className={cx('num mt-0.5 text-[32px] font-extrabold', unassigned < 0 ? 'text-danger' : unassigned === 0 && sum.income > 0 ? 'text-good' : 'text-ink')}
+              className={cx('num mt-0.5 text-[32px] font-semibold', unassigned < 0 ? 'text-danger' : unassigned === 0 && sum.income > 0 ? 'text-good' : 'text-ink')}
               data-testid="unassigned"
             >
               {won(unassigned)}
@@ -139,8 +139,8 @@ export function Budget() {
               {i === 1 && (
                 <Card>
                   <div className="flex items-baseline justify-between">
-                    <h2 className="text-[17px] font-bold">저축·투자</h2>
-                    <span className="num text-[15px] font-bold">{won(saving)}</span>
+                    <h2 className="text-[17px] font-semibold">저축·투자</h2>
+                    <span className="num text-[15px] font-semibold">{won(saving)}</span>
                   </div>
                   <p className="mt-0.5 text-[13px] text-sub">비상금·적금·투자 계좌로 옮길 돈</p>
                   <ul className="mt-2 flex flex-col gap-2">
@@ -167,8 +167,8 @@ export function Budget() {
               )}
               <Card>
                 <div className="flex items-baseline justify-between">
-                  <h2 className="text-[17px] font-bold">{GROUP_LABEL[gk]}</h2>
-                  <span className="num text-[15px] font-bold">{won(groupAmount(gk))}</span>
+                  <h2 className="text-[17px] font-semibold">{GROUP_LABEL[gk]}</h2>
+                  <span className="num text-[15px] font-semibold">{won(groupAmount(gk))}</span>
                 </div>
                 <p className="mt-0.5 text-[13px] text-sub">{HINT[gk]}</p>
 
@@ -263,7 +263,7 @@ function BudgetCell({ value, onCommit, label, compact }: { value: number; onComm
           if (v !== value) onCommit(v)
         }}
         onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-        className={cx('w-full min-w-0 bg-transparent text-right font-semibold', compact ? 'text-[11.5px] tracking-tighter' : 'text-[15px]')}
+        className={cx('w-full min-w-0 bg-transparent text-right font-semibold', compact ? 'text-[12px]' : 'text-[15px]')}
       />
       {!compact && <span className="ml-1 text-[14px] text-sub">원</span>}
     </div>

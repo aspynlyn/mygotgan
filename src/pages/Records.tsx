@@ -70,13 +70,13 @@ export function Records() {
         <div className="grid grid-cols-2 gap-4">
           <div>
             <div className="text-[13px] text-sub">쓴 돈</div>
-            <div className="num text-[22px] font-bold" data-testid="total-spent">
+            <div className="num text-[22px] font-semibold" data-testid="total-spent">
               {won(totalSpent)}
             </div>
           </div>
           <div>
             <div className="text-[13px] text-sub">남은 생활비</div>
-            <div className={cx('num text-[22px] font-bold', a.left < 0 && 'text-danger')}>{won(a.left)}</div>
+            <div className={cx('num text-[22px] font-semibold', a.left < 0 && 'text-danger')}>{won(a.left)}</div>
           </div>
         </div>
         {a.state === 'active' && a.budget > 0 && (
@@ -167,7 +167,7 @@ export function Records() {
 
       {view === 'calendar' && day && (
         <div className="flex items-center justify-between px-1">
-          <h2 className="text-[15px] font-bold">{dateLabel(day)}</h2>
+          <h2 className="text-[15px] font-semibold">{dateLabel(day)}</h2>
           <button onClick={() => setDraft({ date: day })} className="h-9 rounded-full bg-brand-soft px-3.5 text-[14px] font-semibold text-brand">
             이 날 기록하기
           </button>
@@ -235,7 +235,7 @@ export function Records() {
                         </span>
                         <span
                           className={cx(
-                            'num shrink-0 text-[16px] font-bold',
+                            'num shrink-0 text-[16px] font-semibold',
                             income && !pendingIncome && 'text-brand',
                             (transfer || canceled || pendingIncome) && 'text-sub',
                             canceled && 'line-through',

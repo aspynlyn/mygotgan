@@ -71,14 +71,14 @@ export function Home() {
         </span>
       }
     >
-      <Card className="text-white" tone={!hasBudget ? 'bg-ink' : over ? 'bg-danger' : 'bg-brand'}>
+      <Card className="text-white" tone={!hasBudget || over ? 'bg-ink' : 'bg-brand'}>
         <div className="text-[15px] font-semibold opacity-85">오늘 쓸 돈</div>
         {hasBudget ? (
           <>
-            <div className="num mt-1 text-[40px] font-extrabold leading-tight" data-testid="today-left">
+            <div className={cx('num mt-1 text-[40px] font-semibold leading-tight', over && 'text-danger-on-dark')} data-testid="today-left">
               {over ? '-' : ''}
               {num(Math.abs(a.todayLeft))}
-              <span className="ml-0.5 text-[24px] font-bold">원</span>
+              <span className="ml-0.5 text-[24px] font-semibold">원</span>
             </div>
             <p className="mt-1 text-[14px] opacity-90">
               {todayMessage(a)}
@@ -86,7 +86,7 @@ export function Home() {
             <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-white/20 pt-3 text-[13px]">
               <div>
                 <dt className="opacity-80">생활비 남은 돈</dt>
-                <dd className="num text-[17px] font-bold" data-testid="living-left">
+                <dd className="num text-[17px] font-semibold" data-testid="living-left">
                   {won(a.left)}
                 </dd>
                 <dd className="num mt-0.5 text-[12px] opacity-75">
@@ -95,13 +95,13 @@ export function Home() {
               </div>
               <div>
                 <dt className="opacity-80">오늘 쓴 돈</dt>
-                <dd className="num text-[17px] font-bold">{won(a.spentToday)}</dd>
+                <dd className="num text-[17px] font-semibold">{won(a.spentToday)}</dd>
               </div>
             </dl>
           </>
         ) : (
           <>
-            <p className="mt-2 text-[18px] font-bold leading-snug">
+            <p className="mt-2 text-[18px] font-semibold leading-snug">
               {hasBalance ? '생활비 예산을 세우면 하루에 쓸 돈을 알려줄게요.' : '생활비 통장에 돈을 넣거나 생활비 예산을 세우면 하루에 쓸 돈을 알려줄게요.'}
             </p>
             <Link to="/budget" className="mt-4 inline-flex h-11 items-center rounded-field bg-white px-4 text-[15px] font-semibold text-ink">
@@ -118,8 +118,8 @@ export function Home() {
 
       <Card>
         <div className="flex items-baseline justify-between">
-          <h2 className="text-[17px] font-bold">생활비</h2>
-          <span className="num text-[15px] font-bold" data-testid="living-total">
+          <h2 className="text-[17px] font-semibold">생활비</h2>
+          <span className="num text-[15px] font-semibold" data-testid="living-total">
             {won(an.total)}
           </span>
         </div>
@@ -166,7 +166,7 @@ export function Home() {
 
         {an.merchants.length > 0 && (
           <div className="mt-5 border-t border-line pt-4">
-            <h3 className="text-[15px] font-bold">많이 쓴 가게</h3>
+            <h3 className="text-[15px] font-semibold">많이 쓴 가게</h3>
             <MerchantList merchants={an.merchants} />
           </div>
         )}
@@ -177,9 +177,9 @@ export function Home() {
           {fixed.length > 0 && (
             <>
               <div className="flex items-baseline justify-between">
-                <h2 className="text-[17px] font-bold">고정비</h2>
+                <h2 className="text-[17px] font-semibold">고정비</h2>
                 <span className="num text-[13px] text-sub">
-                  {num(fixedSpent)} / {won(groupBudget.fixed)}
+                  {groupBudget.fixed > 0 ? `${num(fixedSpent)} / ${won(groupBudget.fixed)}` : won(fixedSpent)}
                 </span>
               </div>
               <ul className="mt-3 flex flex-col gap-2.5">
@@ -187,7 +187,13 @@ export function Home() {
                   <li key={c.id} className="flex items-center justify-between text-[15px]">
                     <span>{c.name}</span>
                     <span className="num text-sub">
-                      <b className={cx('font-semibold', spent > budget ? 'text-danger' : 'text-ink')}>{num(spent)}</b> / {won(budget)}
+                      {budget > 0 ? (
+                        <>
+                          <b className={cx('font-semibold', spent > budget ? 'text-danger' : 'text-ink')}>{num(spent)}</b> / {won(budget)}
+                        </>
+                      ) : (
+                        <b className="font-semibold text-ink">{won(spent)}</b>
+                      )}
                     </span>
                   </li>
                 ))}
@@ -210,7 +216,7 @@ export function Home() {
 
       {multi && (
         <Card>
-          <h2 className="text-[17px] font-bold">사람별 쓴 돈</h2>
+          <h2 className="text-[17px] font-semibold">사람별 쓴 돈</h2>
           <ul className="mt-3 flex flex-col gap-2.5">
             {byMember.map(({ m, sum }) => (
               <li key={m.id} className="flex justify-between text-[15px]">
