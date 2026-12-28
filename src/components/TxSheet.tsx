@@ -105,7 +105,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
         {frequent.length > 0 && (
           <div>
             <span className="mb-2 block text-[13px] font-medium text-sub">자주 쓰는 항목</span>
-            <div className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-1">
+            <div className="-mx-5 flex gap-2 overflow-x-auto overscroll-x-contain px-5 pb-1">
               {frequent.map((i) => (
                 <Chip key={i.key} className="whitespace-nowrap" onClick={() => fill(i)}>
                   <span className="inline-block max-w-[10rem] truncate align-bottom">{i.label}</span>
@@ -154,7 +154,7 @@ export function TxSheet({ draft, onClose }: { draft: TxDraft | null; onClose: ()
           <>
           <div>
             <span className="mb-2 block text-[13px] font-medium text-sub">구분</span>
-            <div className="-mx-5 flex gap-2 overflow-x-auto px-5 pb-1">
+            <div className="-mx-5 flex gap-2 overflow-x-auto overscroll-x-contain px-5 pb-1">
               {GROUPS.map((g) => (
                 <Chip
                   key={g.key}
