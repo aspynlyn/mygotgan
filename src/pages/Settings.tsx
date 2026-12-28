@@ -149,7 +149,7 @@ export function Settings() {
         </Card>
       )}
 
-      <button className="self-start px-1 py-3 text-[14px] text-faint" onClick={() => setLeaving(true)}>
+      <button className="self-center px-4 py-3 text-[14px] text-faint" onClick={() => setLeaving(true)}>
         로그아웃
       </button>
       <ConfirmDialog
