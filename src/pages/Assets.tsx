@@ -32,7 +32,7 @@ export function Assets() {
         <>
           <Card>
             <div className="text-[15px] font-semibold text-sub">순자산</div>
-            <div className="num mt-1 text-[32px] font-extrabold leading-tight" data-testid="net-worth">
+            <div className="num mt-1 text-[32px] font-semibold leading-tight" data-testid="net-worth">
               {won(nw.total)}
             </div>
             {(hasCouple || nw.unknown > 0) && (
@@ -65,7 +65,7 @@ export function Assets() {
                       {b.amount === null ? (
                         <span className="shrink-0 text-[14px] text-sub">잔액 몰라요</span>
                       ) : (
-                        <b className="num shrink-0 text-[16px] font-bold">{won(b.amount)}</b>
+                        <b className="num shrink-0 text-[16px] font-semibold">{won(b.amount)}</b>
                       )}
                     </button>
                   </li>
@@ -100,9 +100,9 @@ function AccountDetail({ account: a }: { account: Account }) {
     <div className="flex flex-col gap-6 pb-2 pt-1">
       <section>
         {b.amount === null ? (
-          <div className="text-[22px] font-bold text-sub">잔액 몰라요</div>
+          <div className="text-[22px] font-semibold text-sub">잔액 몰라요</div>
         ) : (
-          <div className="num text-[32px] font-extrabold leading-tight">{won(b.amount)}</div>
+          <div className="num text-[32px] font-semibold leading-tight">{won(b.amount)}</div>
         )}
         {a.balanceAt && (
           <p className="num mt-1 text-[13px] text-sub">
@@ -159,11 +159,11 @@ function CoupleSection({
       <dl className="mt-4 grid grid-cols-2 gap-3">
         <div>
           <dt className="text-[13px] text-sub">넣은 돈</dt>
-          <dd className="num text-[19px] font-bold">{won(l.deposited)}</dd>
+          <dd className="num text-[19px] font-semibold">{won(l.deposited)}</dd>
         </div>
         <div>
           <dt className="text-[13px] text-sub">쓴 돈</dt>
-          <dd className="num text-[19px] font-bold">{won(l.spent)}</dd>
+          <dd className="num text-[19px] font-semibold">{won(l.spent)}</dd>
         </div>
       </dl>
       <p className="mt-2 text-[12px] text-faint">커플통장에서 쓴 돈은 내 지출 합계에 넣지 않아요.</p>
@@ -172,9 +172,9 @@ function CoupleSection({
         <Empty>이 기간에 쓴 기록이 없어요.</Empty>
       ) : (
         <>
-          <h3 className="mt-5 text-[15px] font-bold">많이 쓴 가게</h3>
+          <h3 className="mt-5 text-[15px] font-semibold">많이 쓴 가게</h3>
           <MerchantList merchants={l.merchants} />
-          <h3 className="mt-5 text-[15px] font-bold">쓴 기록</h3>
+          <h3 className="mt-5 text-[15px] font-semibold">쓴 기록</h3>
           <TxRows rows={l.rows} label={(x) => x.merchant.trim() || x.memo || '가게 없음'} />
         </>
       )}
@@ -189,8 +189,8 @@ function EventSection({ account }: { account: Account }) {
   return (
     <section className="border-t border-line pt-5">
       <div className="flex items-baseline justify-between">
-        <h3 className="text-[15px] font-bold">올해 경조사</h3>
-        <b className="num text-[17px] font-bold">{won(ev.total)}</b>
+        <h3 className="text-[15px] font-semibold">올해 경조사</h3>
+        <b className="num text-[17px] font-semibold">{won(ev.total)}</b>
       </div>
       {ev.rows.length === 0 ? (
         <p className="mt-2 text-[14px] leading-relaxed text-sub">올해 경조사 기록이 없어요. 기록할 때 이 계좌와 경조사를 고르면 여기 모여요.</p>

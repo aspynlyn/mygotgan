@@ -166,7 +166,7 @@ export function InboxSheet({ open, onClose, period }: { open: boolean; onClose: 
                 {position}/{total}
               </span>
             </div>
-            <div className={cx('num mt-1 text-[30px] font-bold', !outgoing && 'text-brand')}>{won(cur.amount)}</div>
+            <div className={cx('num mt-1 text-[32px] font-semibold', !outgoing && 'text-brand')}>{won(cur.amount)}</div>
             <div className="mt-0.5 truncate text-[16px] font-semibold">{cur.merchant || (outgoing ? '가게 이름 없음' : '보낸 곳 없음')}</div>
             <div className="mt-0.5 text-[13px] text-sub">
               {[shortDate(cur.date), accName(cur.accountId) || null, PAY_LABEL[cur.payMethod]].filter(Boolean).join(' · ')}

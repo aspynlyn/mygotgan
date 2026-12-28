@@ -69,7 +69,7 @@ export function Settlement({
 
           <Card>
             <div className="text-[14px] font-semibold text-sub">남은 돈</div>
-            <div className={cx('num mt-0.5 text-[32px] font-extrabold', s.left < 0 ? 'text-danger' : 'text-ink')} data-testid="settle-left">
+            <div className={cx('num mt-0.5 text-[32px] font-semibold', s.left < 0 ? 'text-danger' : 'text-ink')} data-testid="settle-left">
               {won(s.left)}
             </div>
             {s.savingRate !== null && s.saved > 0 && <p className="mt-1 text-[14px] text-sub">수입의 {s.savingRate}%를 모았어요.</p>}
@@ -90,7 +90,7 @@ export function Settlement({
           </Card>
 
           <Card>
-            <h2 className="text-[17px] font-bold">묶음별 지출</h2>
+            <h2 className="text-[17px] font-semibold">묶음별 지출</h2>
             <ul className="mt-3 flex flex-col gap-4">
               {SPEND_ORDER.filter((g) => g !== 'none' || s.groups.none.spent > 0).map((g) => {
                 const v = s.groups[g]
@@ -99,7 +99,7 @@ export function Settlement({
                   <li key={g}>
                     <div className="flex items-baseline justify-between">
                       <span className="text-[15px] font-semibold">{SPEND_LABEL[g]}</span>
-                      <span className="num text-[15px] font-bold">{won(v.spent)}</span>
+                      <span className="num text-[15px] font-semibold">{won(v.spent)}</span>
                     </div>
                     {budget > 0 && (
                       <>

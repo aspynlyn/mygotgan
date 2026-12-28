@@ -16,7 +16,7 @@ export function PeriodNav({ period, onChange, isCurrent }: { period: Period; onC
     <div className="flex items-center justify-between">
       <Arrow dir={-1} />
       <div className="text-center">
-        <div className="text-[17px] font-bold">
+        <div className="text-[17px] font-semibold">
           {period.key.slice(0, 4)}년 {periodLabel(period)}
           {isCurrent && <span className="ml-1.5 rounded-full bg-brand-soft px-2 py-0.5 align-middle text-[11px] font-semibold text-brand">이번 달</span>}
         </div>

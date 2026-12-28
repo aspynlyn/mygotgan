@@ -44,7 +44,7 @@ export function YearView({ year, onYear, onPick }: { year: number; onYear: (dir:
       <div className="flex items-center justify-between">
         <Arrow dir={-1} />
         <div className="text-center">
-          <div className="text-[17px] font-bold">
+          <div className="text-[17px] font-semibold">
             {year}년
             {year === thisYear && <span className="ml-1.5 rounded-full bg-brand-soft px-2 py-0.5 align-middle text-[11px] font-semibold text-brand">올해</span>}
           </div>
@@ -55,7 +55,7 @@ export function YearView({ year, onYear, onPick }: { year: number; onYear: (dir:
 
       <Card>
         <div className="text-[14px] font-semibold text-sub">{year === thisYear ? '올해' : `${year}년`} 모은 돈</div>
-        <div className="num mt-0.5 text-[32px] font-extrabold">{won(y.total.saved)}</div>
+        <div className="num mt-0.5 text-[32px] font-semibold">{won(y.total.saved)}</div>
         {y.total.savingRate !== null && y.total.saved > 0 && <p className="mt-1 text-[14px] text-sub">수입의 {y.total.savingRate}%를 모았어요.</p>}
         <dl className="mt-4 flex flex-col gap-1.5 border-t border-line pt-4 text-[14px]">
           <div className="flex justify-between">
@@ -95,7 +95,7 @@ export function YearView({ year, onYear, onPick }: { year: number; onYear: (dir:
             </li>
           ))}
         </ul>
-        {y.rows.some((r) => r.summary) && <div className={cx(COLS, 'num mt-1 border-t border-line px-2 pt-3 text-right text-[14px] font-bold')}>
+        {y.rows.some((r) => r.summary) && <div className={cx(COLS, 'num mt-1 border-t border-line px-2 pt-3 text-right text-[14px] font-semibold')}>
           <span className="text-left">합계</span>
           <span>{shortWon(y.total.income)}</span>
           <span>{shortWon(y.total.spent)}</span>
@@ -105,7 +105,7 @@ export function YearView({ year, onYear, onPick }: { year: number; onYear: (dir:
       </Card>
 
       <Card>
-        <h2 className="text-[17px] font-bold">{year === thisYear ? '묶음별 올해 지출' : '묶음별 지출'}</h2>
+        <h2 className="text-[17px] font-semibold">{year === thisYear ? '묶음별 올해 지출' : '묶음별 지출'}</h2>
         <dl className="mt-3 flex flex-col gap-1.5 text-[14px]">
           {SPEND_ORDER.filter((g) => g !== 'none' || y.groups.none > 0).map((g) => (
             <div key={g} className="flex justify-between">
