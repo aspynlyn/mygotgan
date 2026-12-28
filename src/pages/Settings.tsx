@@ -22,12 +22,12 @@ export function Settings() {
       <Card>
         <H>앱 이름</H>
         <CommitInput label="앱 이름" value={household.appName} maxLength={12} onCommit={(v) => s.updateHousehold({ appName: v })} />
-        <P>화면 위에 보이는 이름이에요. 홈 화면 아이콘 이름은 추가할 때 직접 바꿀 수 있어요.</P>
+        <P>화면 위에 보이는 이름이에요.</P>
       </Card>
 
       <Card>
         <H>한 달 시작일</H>
-        <P>월급날에 맞추면 월급에서 월급까지를 한 달로 봐요.</P>
+        <P>월급날로 맞추면 월급부터 다음 월급 전날까지가 한 달이에요.</P>
         <div className="mt-3 flex flex-wrap gap-2">
           {START_DAYS.map((d) => (
             <Chip
@@ -60,7 +60,7 @@ export function Settings() {
             <span className="text-[15px] text-sub">일 (1~28)</span>
           </div>
         )}
-        <P>시작일을 바꾸면 지난 기록도 새 기준으로 다시 묶여요. 세워 둔 예산은 같은 달 이름으로 남아요.</P>
+        <P>바꾸면 지난 기록도 새 기준으로 다시 묶여요.</P>
       </Card>
 
       <Card>
@@ -68,7 +68,7 @@ export function Settings() {
         <P>
           {multi
             ? '기록할 때 누가 썼는지, 누구 카드인지 고를 수 있어요.'
-            : '지금은 혼자 써요. 사람을 추가하면 기록과 예산에 사람별 칸이 생겨요.'}
+            : '사람을 추가하면 기록과 예산에 사람별 칸이 생겨요.'}
         </P>
         <ul className="mt-3 flex flex-col gap-2">
           {people.map((m) => (
@@ -135,7 +135,7 @@ export function Settings() {
       {db.mode === 'local' && (
         <Card>
           <H>저장 위치</H>
-          <P>이 기기의 브라우저에만 저장하고 있어요. 서버에 연결하면 다른 기기에서도 볼 수 있어요.</P>
+          <P>이 기기의 브라우저에만 저장하고 있어요.</P>
           <Button
             tone="danger"
             full
@@ -177,7 +177,7 @@ function AccountsCard() {
   return (
     <Card>
       <H>내 계좌</H>
-      <P>계좌끼리 옮긴 돈은 지출에서 빼고, 생활비 계좌에서 나간 돈으로 오늘 쓸 돈을 계산해요. 알림의 은행 이름과 카드 이름으로 어느 계좌인지 알아봐요.</P>
+      <P>알림의 은행 이름과 카드 이름으로 어느 계좌인지 알아봐요. 계좌끼리 옮긴 돈은 지출이 아니에요.</P>
       {activeAccounts.length === 0 && (
         <Button tone="soft" full className="mt-3" onClick={() => s.addPresetAccounts()}>
           기본 계좌 만들기 (월급·생활비·커플·파킹)
@@ -250,7 +250,7 @@ function AccountsCard() {
           계좌 추가
         </Button>
       </form>
-      <P>알림 구분 글: 같은 은행에 계좌가 여러 개면 알림에 들어가는 글(카드 이름, 계좌번호 일부)을 적어 주세요. 예: 토스뱅크 체크카드</P>
+      <P>알림 구분 글: 같은 은행 계좌가 여러 개일 때 그 계좌 알림에만 있는 글. 예: 토스뱅크 체크카드</P>
     </Card>
   )
 }
@@ -277,7 +277,7 @@ function RulesCard() {
   return (
     <Card>
       <H>자동 분류</H>
-      <P>가게 이름이나 받는 곳에 키워드가 들어가면 그 카테고리로 넣어요. 내 다른 계좌로 보내는 돈은 "계좌로 이동"을 고르면 지출에서 빠져요.</P>
+      <P>가게나 받는 곳 이름에 키워드가 있으면 그 카테고리로 넣어요.</P>
       {list.length > 0 && (
         <ul className="mt-2 divide-y divide-line">
           {list.map((r) => (
@@ -371,7 +371,7 @@ function PushCard({ householdId, memberId }: { householdId: string; memberId: st
       setState('on')
     } catch (e) {
       console.error(e)
-      setErr('알림을 켜지 못했어요. 잠시 뒤에 다시 해 주세요.')
+      setErr('알림을 켜지 못했어요.')
     } finally {
       setBusy(false)
     }
@@ -389,7 +389,7 @@ function PushCard({ householdId, memberId }: { householdId: string; memberId: st
       setState('off')
     } catch (e) {
       console.error(e)
-      setErr('알림을 끄지 못했어요. 잠시 뒤에 다시 해 주세요.')
+      setErr('알림을 끄지 못했어요.')
     } finally {
       setBusy(false)
     }
@@ -400,8 +400,8 @@ function PushCard({ householdId, memberId }: { householdId: string; memberId: st
       <H>결제 알림</H>
       {state === 'unsupported' && <P>홈 화면에 추가한 마이곳간에서 켤 수 있어요.</P>}
       {state === 'denied' && <P>알림이 꺼져 있어요. 아이폰 설정 → 알림 → 마이곳간에서 허용해 주세요.</P>}
-      {state === 'off' && <P>기록할 때마다 이 기기로 마이곳간 알림을 보내요. 누르면 마이곳간이 열려요.</P>}
-      {state === 'on' && <P>이 기기로 결제 알림을 받아요. 단축어의 알림 띄우기 동작은 지워도 돼요.</P>}
+      {state === 'off' && <P>기록할 때마다 이 기기로 알림을 보내요.</P>}
+      {state === 'on' && <P>이 기기로 알림을 받아요. 단축어의 알림 띄우기는 지워도 돼요.</P>}
       {err && <p className="mt-2 text-[13px] text-danger">{err}</p>}
       {(state === 'off' || state === 'on') && (
         <Button tone="soft" full className="mt-3" disabled={busy} onClick={() => void (state === 'on' ? turnOff() : turnOn())}>
@@ -419,14 +419,14 @@ function CollectCard({ url, create }: { url: string; create: () => Promise<strin
   const [err, setErr] = useState<string | null>(null)
 
   const make = async () => {
-    if (!confirm('새 키를 만들면 이전 키로는 더 이상 기록되지 않아요. 만들까요?')) return
+    if (!confirm('새 키를 만들면 이전 키는 막혀요. 만들까요?')) return
     setBusy(true)
     setErr(null)
     try {
       setToken(await create())
     } catch (e) {
       console.error(e)
-      setErr('키를 만들지 못했어요. 잠시 뒤에 다시 해 주세요.')
+      setErr('키를 만들지 못했어요.')
     } finally {
       setBusy(false)
     }
@@ -435,12 +435,12 @@ function CollectCard({ url, create }: { url: string; create: () => Promise<strin
   return (
     <Card>
       <H>단축어 연결</H>
-      <P>토스·농협 알림을 단축어로 보내면 자동으로 기록해요. 단축어에 아래 주소와 키를 넣어 주세요.</P>
+      <P>단축어에 아래 주소와 키를 넣으면 토스·농협 알림이 자동으로 기록돼요.</P>
       <CopyRow label="주소" value={url} />
       {token && (
         <>
           <CopyRow label="키" value={token} />
-          <P>키는 지금 한 번만 보여요. 단축어에 넣은 뒤에는 다시 볼 수 없어요.</P>
+          <P>키는 지금 한 번만 보여요.</P>
         </>
       )}
       {err && <p className="mt-2 text-[13px] text-danger">{err}</p>}

@@ -14,9 +14,9 @@ const ORDER: GroupKey[] = ['income', 'fixed', 'couple', 'living', 'irregular']
 const HINT: Record<GroupKey, string> = {
   income: '들어오는 돈',
   fixed: '매달 똑같이 나가는 돈',
-  couple: '커플통장에 넣는 돈. 내 지출로 쳐요.',
-  living: '"오늘 쓸 돈"은 잔액을 알면 잔액으로, 모르면 이 예산으로 계산해요.',
-  irregular: '가끔 나가는 큰돈. 생활비와 따로 봐요.',
+  couple: '커플통장에 넣는 돈',
+  living: '잔액을 모를 때 "오늘 쓸 돈"을 이 예산으로 계산해요.',
+  irregular: '가끔 나가는 큰돈',
 }
 type View = 'plan' | 'settle' | 'year'
 const VIEWS: { value: View; label: string }[] = [
