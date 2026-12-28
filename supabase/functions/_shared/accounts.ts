@@ -58,3 +58,14 @@ export function pickAccount<A extends AccountLike>(accounts: A[], bank: string, 
   const byRole = live.find((a) => a.role === fallbackRole) ?? null
   return { account: byRole, guessed: !!byRole }
 }
+
+/**
+ * 모임통장 알림톡에 찍힌 통장 이름(예: '커플통장')으로 계좌를 고른다.
+ * 계좌 이름이나 알림 구분 글이 통장 이름과 겹치는 계좌(한쪽이 다른 쪽을 품음), 없으면 커플 역할 계좌.
+ */
+export function pickMoimAccount<A extends AccountLike>(accounts: A[], moimName: string): A | null {
+  const live = accounts.filter((a) => !a.archived)
+  const m = norm(moimName)
+  const overlap = (s?: string) => !!s && !!m && (norm(s).includes(m) || m.includes(norm(s)))
+  return live.find((a) => overlap(a.name) || overlap(a.matchText)) ?? live.find((a) => a.role === 'couple') ?? null
+}
