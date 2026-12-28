@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient, type User } from '@supabase/supabase
 import type { AuthUser, Household, Snapshot, TableName, Tables } from '../lib/types'
 import { fetchAll } from '../lib/paging'
 import type { DataAdapter, NewHousehold } from './adapter'
+import { currentSubscription, type PushKeys } from '../lib/push'
 
 // 주의: 이 어댑터는 Supabase 프로젝트가 아직 없어서 실제 DB 로는 돌려보지 못했다.
 // 스키마는 supabase/migrations/0001_init.sql 과 맞춰 두었다.
@@ -33,6 +34,17 @@ export class SupabaseAdapter implements DataAdapter {
     return data as string
   }
 
+  async savePushSubscription(householdId: string, memberId: string, keys: PushKeys) {
+    const { error } = await this.sb
+      .from('push_subscriptions')
+      .upsert({ household_id: householdId, member_id: memberId, endpoint: keys.endpoint, p256dh: keys.p256dh, auth: keys.auth }, { onConflict: 'endpoint' })
+    if (error) throw error
+  }
+  async removePushSubscription(endpoint: string) {
+    const { error } = await this.sb.from('push_subscriptions').delete().eq('endpoint', endpoint)
+    if (error) throw error
+  }
+
   async getUser() {
     const { data } = await this.sb.auth.getSession()
     return data.session ? toUser(data.session.user) : null
@@ -46,6 +58,16 @@ export class SupabaseAdapter implements DataAdapter {
     return toUser(data.user)
   }
   async signOut() {
+    // 같은 기기에서 다른 계정으로 로그인했을 때 이전 계정의 결제 알림이 오지 않게 이 기기 구독을 먼저 지운다
+    try {
+      const sub = await currentSubscription()
+      if (sub) {
+        await this.removePushSubscription(sub.endpoint)
+        await sub.unsubscribe()
+      }
+    } catch (e) {
+      console.error(e)
+    }
     await this.sb.auth.signOut()
   }
 

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { PeriodNav } from '../components/PeriodNav'
 import { InboxSheet } from '../components/InboxSheet'
 import { Fab, TxSheet, type TxDraft } from '../components/TxSheet'
@@ -22,6 +23,13 @@ export function Records() {
   const [who, setWho] = useState<string | null>(null)
   const [draft, setDraft] = useState<TxDraft | null>(null)
   const [inboxOpen, setInboxOpen] = useState(false)
+  // 결제 알림(웹 푸시)을 누르면 #/records?inbox=1 로 와서 확인함을 바로 연다
+  const [params, setParams] = useSearchParams()
+  useEffect(() => {
+    if (params.get('inbox') !== '1') return
+    setInboxOpen(true)
+    setParams({}, { replace: true })
+  }, [params, setParams])
 
   const period = periodByKey(key, household.startDay)
   const a = dailyAllowance(transactions, ctx, budgets, period, t)
