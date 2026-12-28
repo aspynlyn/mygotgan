@@ -4,6 +4,9 @@ import { db } from '../data'
 import { DEFAULT_APP_NAME } from '../lib/defaults'
 import { useStore } from '../store'
 
+// 로그인 화면은 회색 바탕에 바로 놓여서, 기본 입력칸(회색)이 바탕과 같은 색이 된다. 흰 칸에 테두리를 준다.
+const FIELD = 'bg-card! border border-line focus:border-brand focus:ring-0!'
+
 export function Login() {
   const signIn = useStore((s) => s.signIn)
   const local = db.mode === 'local'
@@ -44,7 +47,7 @@ export function Login() {
         {local ? (
           <>
             <Field label="이름">
-              <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="나" maxLength={10} autoComplete="nickname" />
+              <TextInput className={FIELD} value={name} onChange={(e) => setName(e.target.value)} placeholder="나" maxLength={10} autoComplete="nickname" />
             </Field>
             <p className="rounded-field bg-brand-soft px-4 py-3 text-[13px] leading-relaxed text-brand">
               아직 서버에 연결하지 않아서 기록이 이 기기의 브라우저에만 저장돼요. 브라우저 데이터를 지우면 함께 사라져요.
@@ -53,10 +56,11 @@ export function Login() {
         ) : (
           <>
             <Field label="메일">
-              <TextInput type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
+              <TextInput className={FIELD} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
             </Field>
             <Field label="비밀번호">
               <TextInput
+                className={FIELD}
                 type="password"
                 required
                 minLength={8}

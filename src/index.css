@@ -49,3 +49,13 @@ button {
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
 }
+
+/* 아이폰·크롬이 저장된 메일·비밀번호를 채우면 입력칸을 노랗게 칠한다. 원래 칸 색(흰색)과 글자색으로 덮는다. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px var(--color-card) inset;
+  -webkit-text-fill-color: var(--color-ink);
+  caret-color: var(--color-ink);
+  transition: background-color 9999s ease-out 0s;
+}
