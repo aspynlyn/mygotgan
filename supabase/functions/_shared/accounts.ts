@@ -5,6 +5,7 @@ export interface AccountLike {
   role: string
   bank: string
   matchText: string
+  name?: string
   archived: boolean
 }
 
@@ -22,9 +23,10 @@ export function alertFallbackRole(bank: string, isCard: boolean): string {
 
 /**
  * 1) 은행이 같은 계좌 중 알림 구분 글이 알림에 들어 있는 계좌(가장 긴 글이 이긴다)
- * 2) 은행이 같고 구분 글이 빈 계좌(그 은행의 기본 계좌)
- * 3) 은행이 같은 계좌가 하나뿐이면 그 계좌
- * 4) 그래도 없으면 역할로 찾는다(카드 결제 → 생활비, 농협 → 월급)
+ * 2) (카드 결제만, byName) 은행이 같고 구분 글이 빈 계좌 중 계좌 이름이 카드 이름에 들어 있는 계좌
+ * 3) 은행이 같고 구분 글이 빈 계좌(그 은행의 기본 계좌)
+ * 4) 은행이 같은 계좌가 하나뿐이면 그 계좌
+ * 5) 그래도 없으면 역할로 찾는다(카드 결제 → 생활비, 농협 → 월급)
  */
 export function resolveAccount<A extends AccountLike>(accounts: A[], bank: string, text: string, fallbackRole: string): A | null {
   return pickAccount(accounts, bank, text, fallbackRole).account
@@ -35,7 +37,7 @@ export function resolveAccount<A extends AccountLike>(accounts: A[], bank: strin
  * 은행이 맞는 계좌가 없어 역할로 고른 것도 짐작이다.
  * 예: 기본 계좌 그대로면 토스 생활비통장과 커플통장이 둘 다 구분 글이 없어서 토스 입금은 늘 생활비로 짐작한다.
  */
-export function pickAccount<A extends AccountLike>(accounts: A[], bank: string, text: string, fallbackRole: string): { account: A | null; guessed: boolean } {
+export function pickAccount<A extends AccountLike>(accounts: A[], bank: string, text: string, fallbackRole: string, byName = false): { account: A | null; guessed: boolean } {
   const live = accounts.filter((a) => !a.archived)
   const t = norm(text)
   const sameBank = live.filter((a) => sameBankName(a.bank, bank))
@@ -43,6 +45,12 @@ export function pickAccount<A extends AccountLike>(accounts: A[], bank: string, 
     .filter((a) => a.matchText && t.includes(norm(a.matchText)))
     .sort((x, y) => norm(y.matchText).length - norm(x.matchText).length)
   if (byText.length) return { account: byText[0], guessed: false }
+  // 카드 결제(text 가 카드 이름)일 때만: 구분 글이 빈 계좌 중 계좌 이름이 카드 이름에 들어 있으면 그 계좌
+  // (모임통장 카드 이름 '커플통장 카드'). 입출금 알림은 상대 이름이 섞여 있어 이름으로 고르지 않는다.
+  const named = !byName ? [] : sameBank
+    .filter((a) => !a.matchText && a.name && t.includes(norm(a.name)))
+    .sort((x, y) => norm(y.name ?? '').length - norm(x.name ?? '').length)
+  if (named.length) return { account: named[0], guessed: false }
   const plain = sameBank.filter((a) => !a.matchText)
   if (plain.length === 1) return { account: plain[0], guessed: false }
   if (plain.length > 1) return { account: plain.find((a) => a.role === fallbackRole) ?? plain[0], guessed: true }

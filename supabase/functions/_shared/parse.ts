@@ -60,6 +60,41 @@ export function parseNotification(text: string, today: string): Parsed {
     }
   }
 
+  // 실패·거절 알림은 돈이 나가지 않았으니 결제로 읽지 않는다
+  if (/결제 ?(실패|거절)|(실패|거절)(했|되)/.test(t) || /국내 결제 (실패|거절)/.test(t)) return { kind: 'unparsed' }
+
+  // 토스뱅크 카카오 알림톡(모임통장을 다른 사람 카드로 쓸 때):
+  // "[토스뱅크] 체크카드 국내 결제 홍*동님의 커플통장 카드 2,600원 결제 | GS25옥산센타점 잔액 153,414원"
+  const kakao = t.match(/\[토스뱅크\].*?님의 ([^|\d]+?카드) ([\d,]+)원 결제( ?취소)? \| (.+?) 잔액 ?([\d,]+)원/)
+  if (kakao) {
+    return {
+      kind: 'card',
+      bank: '토스뱅크',
+      card: kakao[1].trim(),
+      amount: num(kakao[2]),
+      merchant: kakao[4].trim(),
+      balance: num(kakao[5]),
+      date: today,
+      cancel: !!kakao[3] || /결제 ?취소|승인 ?취소/.test(t),
+    }
+  }
+
+  // 토스뱅크 카드 결제(카드 이름이 앞): "9,000원 결제 토스뱅크 체크카드 | (주)코리아세븐 대구각산타운점 잔액 229,506원"
+  // 모임통장 카드도 같은 모양이다: "20,000원 결제 커플통장 카드 | 주식회사 우아한형제들 잔액 2,714원"
+  const tossFront = t.match(/([\d,]+)원 결제( ?취소)? ([^|\s\d][^|\d]*?(?:체크카드| 카드)) \| (.+?) 잔액 ?([\d,]+)원/)
+  if (tossFront) {
+    return {
+      kind: 'card',
+      bank: '토스뱅크',
+      card: tossFront[3].trim(),
+      amount: num(tossFront[1]),
+      merchant: tossFront[4].trim(),
+      balance: num(tossFront[5]),
+      date: today,
+      cancel: !!tossFront[2] || /결제 ?취소|승인 ?취소/.test(t),
+    }
+  }
+
   // 토스 입금: "1원 입금 보낸사람 → 내 토스뱅크 통장"
   const tin = t.match(/([\d,]+)원 ?입금 (.+?) → (.+)$/)
   if (tin) {

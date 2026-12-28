@@ -55,3 +55,23 @@ describe('alertFallbackRole', () => {
     expect(alertFallbackRole('토스뱅크', true)).toBe('living')
   })
 })
+
+describe('pickAccount: 카드 이름에 계좌 이름이 찍힐 때(byName)', () => {
+  // 기본 계좌 그대로(구분 글 없음)라도 모임통장 카드 이름에 계좌 이름이 들어 있으면 그 계좌. text 는 파서가 읽은 카드 이름
+  const n = (id: string, role: string, bank: string, name: string, matchText = '') => ({ id, role, bank, name, matchText, archived: false })
+  const preset = [n('nh', 'salary', '농협', '농협 월급통장'), n('toss', 'living', '토스뱅크', '토스 생활비통장'), n('couple', 'couple', '토스뱅크', '커플통장'), n('park', 'emergency', '', '파킹통장')]
+  it('커플통장 카드는 커플통장', () => {
+    expect(pickAccount(preset, '토스뱅크', '커플통장 카드', 'living', true)).toEqual({ account: preset[2], guessed: false })
+  })
+  it('체크카드는 그대로 생활비(짐작)', () => {
+    expect(pickAccount(preset, '토스뱅크', '토스뱅크 체크카드', 'living', true)).toEqual({ account: preset[1], guessed: true })
+  })
+  it('생활비 구분 글이 체크카드여도 커플통장 카드는 커플통장', () => {
+    const list = [n('toss', 'living', '토스뱅크', '토스 생활비통장', '체크카드'), n('couple', 'couple', '토스뱅크', '커플통장')]
+    expect(pickAccount(list, '토스뱅크', '커플통장 카드', 'living', true).account?.id).toBe('couple')
+  })
+  it('입출금 알림(byName 꺼짐)은 이름으로 고르지 않는다', () => {
+    const nh = [n('nh', 'salary', '농협', '농협 월급통장'), n('park', 'emergency', '농협', '파킹통장')]
+    expect(pickAccount(nh, '농협', '농협 출금5,000원 12/28 12:00 302-****-0000-01 파킹통장 잔액12,000원', 'salary').account?.id).toBe('nh')
+  })
+})

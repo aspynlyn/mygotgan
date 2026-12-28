@@ -49,6 +49,49 @@ describe('parseNotification', () => {
     expect(parseNotification(text, today)).toMatchObject({ kind: 'card', cancel: true })
   })
 
+  it('토스뱅크 카드 결제(카드 이름이 앞)', () => {
+    const text = '9,000원 결제\n토스뱅크 체크카드 | (주)코리아세븐 대구각산타운점 잔액 229,506원'
+    expect(parseNotification(text, today)).toEqual({
+      kind: 'card', bank: '토스뱅크', card: '토스뱅크 체크카드', amount: 9000, merchant: '(주)코리아세븐 대구각산타운점', balance: 229506, date: today, cancel: false,
+    })
+  })
+
+  it('모임통장 카드 결제(카드 이름이 앞)', () => {
+    const text = '20,000원 결제\n커플통장 카드 | 주식회사 우아한형제들 잔액 2,714원'
+    expect(parseNotification(text, today)).toMatchObject({ kind: 'card', card: '커플통장 카드', amount: 20000, merchant: '주식회사 우아한형제들', balance: 2714, cancel: false })
+  })
+
+  it('카드 이름이 앞인 결제 취소', () => {
+    const text = '9,000원 결제 취소\n토스뱅크 체크카드 | 씨유(CU) 대구달성고점 잔액 238,506원'
+    expect(parseNotification(text, today)).toMatchObject({ kind: 'card', card: '토스뱅크 체크카드', amount: 9000, cancel: true })
+  })
+
+  it('카카오 알림톡: 다른 사람이 모임통장 카드로 결제', () => {
+    const text = '[토스뱅크] 체크카드 국내 결제\n홍*동님의 커플통장 카드\n2,600원 결제 | GS25옥산센타점\n잔액 153,414원'
+    expect(parseNotification(text, today)).toEqual({
+      kind: 'card', bank: '토스뱅크', card: '커플통장 카드', amount: 2600, merchant: 'GS25옥산센타점', balance: 153414, date: today, cancel: false,
+    })
+  })
+
+  it('카카오 알림톡: 가게 이름에 괄호', () => {
+    const text = '[토스뱅크] 체크카드 국내 결제\n홍*동님의 커플통장 카드\n14,000원 결제 | 씨유(CU)경산중방대로점\n잔액 76,214원'
+    expect(parseNotification(text, today)).toMatchObject({ kind: 'card', card: '커플통장 카드', amount: 14000, merchant: '씨유(CU)경산중방대로점', balance: 76214 })
+  })
+
+  it('카드 이름 모양이 아니면(다른 카드사 이름) 읽지 않는다', () => {
+    expect(parseNotification('토스페이 9,000원 결제 KB국민카드 | CU 잔액 100원', today)).toEqual({ kind: 'unparsed' })
+  })
+
+  it('결제 실패·거절은 읽지 않는다', () => {
+    expect(parseNotification('9,000원 결제 실패\n토스뱅크 체크카드 | CU 잔액 100원', today)).toEqual({ kind: 'unparsed' })
+    expect(parseNotification('[토스뱅크] 체크카드 국내 결제 거절\n홍*동님의 커플통장 카드\n2,600원 결제 | GS25\n잔액 100원', today)).toEqual({ kind: 'unparsed' })
+  })
+
+  it('알림톡 가게 이름에 | 가 있어도 카드 이름은 그대로', () => {
+    const text = '[토스뱅크] 체크카드 국내 결제\n홍*동님의 커플통장 카드\n2,600원 결제 | 기프트카드 | 온라인\n잔액 153,414원'
+    expect(parseNotification(text, today)).toMatchObject({ kind: 'card', card: '커플통장 카드', merchant: '기프트카드 | 온라인' })
+  })
+
   it('토스페이(출금 계좌 | 가게)는 연결 계좌 알림과 겹쳐서 읽지 않는다', () => {
     expect(parseNotification('50,000원 결제\nKB국민은행 | 토스페이먼츠', today)).toEqual({ kind: 'unparsed' })
   })
