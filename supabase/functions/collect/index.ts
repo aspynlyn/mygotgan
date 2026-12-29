@@ -144,12 +144,14 @@ Deno.serve(async (req) => {
     if (error) throw error
   }
 
-  // 기록 결과를 마이곳간 앱 알림(웹 푸시)으로도 보낸다. 단축어 응답을 늦추지 않게 응답 뒤에 보낸다.
-  const notify = (body: string, url: string) => {
-    const p = sendPush(sb, hid, key.member_id as string, { title: '마이곳간', body, url })
-    const rt = (globalThis as { EdgeRuntime?: { waitUntil(p: Promise<unknown>): void } }).EdgeRuntime
-    if (rt) rt.waitUntil(p)
-    else void p
+  // 기록 결과를 마이곳간 앱 알림(웹 푸시)으로도 보낸다. 응답 뒤에 보내면 함수가 먼저 끝나 푸시가 사라질 수 있어서
+  // 응답 전에 보내고, 단축어가 오래 기다리지 않게 3초까지만 기다린다. 실패해도 기록에는 영향이 없다.
+  const notify = async (body: string, url: string) => {
+    try {
+      await Promise.race([sendPush(sb, hid, key.member_id as string, { title: body, body: '', url }), new Promise((r) => setTimeout(r, 3000))])
+    } catch (e) {
+      console.error('notify failed', e)
+    }
   }
 
   try {
@@ -233,7 +235,7 @@ Deno.serve(async (req) => {
       if (!hit?.length) {
         await inbox('unparsed')
         const message = `${won(parsed.amount)}(${merchant}) 취소 알림을 받았는데 취소할 결제를 못 찾았어요.`
-        notify(message, '/#/records')
+        await notify(message, '/#/records')
         return json(200, { status: 'unparsed', message })
       }
       const { error: upErr } = await sb.from('transactions').update({ canceled_at: clock.at }).eq('id', hit[0].id)
@@ -247,7 +249,7 @@ Deno.serve(async (req) => {
       if (dutchErr) console.error('dutch unlink failed', dutchErr)
       await inbox('canceled', hit[0].id as string)
       const message = `${won(parsed.amount)}(${merchant}) 결제가 취소돼서 합계에서 뺐어요.`
-      notify(message, '/')
+      await notify(message, '/')
       return json(200, { status: 'canceled', message })
     }
 
@@ -314,7 +316,7 @@ Deno.serve(async (req) => {
         })
         await inbox('recorded', tx.id)
         const message = `수입 ${won(parsed.amount)} 기록했어요.`
-        notify(message, '/')
+        await notify(message, '/')
         return json(200, { status: 'recorded', message })
       }
       if (plan === 'review') {
@@ -326,7 +328,7 @@ Deno.serve(async (req) => {
         await inbox('review', tx.id)
         // 확인함에서 골라야 하는 입금이라 알림으로 알려 준다(누르면 확인함)
         const message = depositReviewMessage(parsed.amount, normalizeMerchant(parsed.counterparty))
-        notify(message, '/#/records?inbox=1')
+        await notify(message, '/#/records?inbox=1')
         return json(200, { status: 'review', message })
       }
       await inbox('deposit')
@@ -427,7 +429,7 @@ Deno.serve(async (req) => {
         res.choices = choices
       }
     }
-    notify(message, pushUrl({ review: !!row.review, expense: tx.kind === 'expense', categorized: !!tx.categoryId, inCouple: account?.role === 'couple' }))
+    await notify(message, pushUrl({ review: !!row.review, expense: tx.kind === 'expense', categorized: !!tx.categoryId, inCouple: account?.role === 'couple' }))
     return json(200, res)
   } catch (e) {
     console.error(e)
