@@ -28,7 +28,7 @@ export function withYear(month: number, day: number, today: string): string {
 export function parseNotification(text: string, today: string): Parsed {
   const t = text.replace(/\s+/g, ' ').trim()
 
-  // 농협 입출금: "입출금 알림 농협 출금2원 12/22 19:34 302-****-3787-01 받는곳 잔액719,866원"
+  // 농협 입출금: "입출금 알림 농협 출금2원 12/22 19:34 302-****-0000-01 받는곳 잔액719,866원"
   // 농협 체크카드 결제도 이 출금 알림으로 온다.
   const nh = t.match(/농협 ?(입금|출금) ?([\d,]+)원 (\d{1,2})\/(\d{1,2}) \d{1,2}:\d{2} \S+ (.+?) 잔액 ?([\d,]+)원/)
   if (nh) {
@@ -64,7 +64,7 @@ export function parseNotification(text: string, today: string): Parsed {
   if (/결제 ?(실패|거절)|(실패|거절)(했|되)/.test(t) || /국내 결제 (실패|거절)/.test(t)) return { kind: 'unparsed' }
 
   // 토스뱅크 카카오 알림톡(모임통장을 다른 사람 카드로 쓸 때):
-  // "[토스뱅크] 체크카드 국내 결제 손*헌님의 커플통장 카드 2,600원 결제 | GS25옥산센타점 잔액 153,414원"
+  // "[토스뱅크] 체크카드 국내 결제 홍*동님의 커플통장 카드 2,600원 결제 | GS25옥산센타점 잔액 153,414원"
   const kakao = t.match(/\[토스뱅크\].*?님의 ([^|\d]+?카드) ([\d,]+)원 결제( ?취소)? \| (.+?) 잔액 ?([\d,]+)원/)
   if (kakao) {
     return {
@@ -96,7 +96,7 @@ export function parseNotification(text: string, today: string): Parsed {
   }
 
   // 토스뱅크 모임통장 출금 알림톡(다른 모임원이 보낼 때도 온다):
-  // "[출금 안내] 커플통장 모임통장에서 86,000원이 출금됐어요. 12/20 01:25 송미정 거래한 모임원 : 손*헌"
+  // "[출금 안내] 커플통장 모임통장에서 86,000원이 출금됐어요. 12/20 01:25 김철수 거래한 모임원 : 홍*동"
   const moimOut = t.match(/\[출금 안내\] (.+?) 모임통장에서 ([\d,]+)원이 출금됐어요\.? (\d{1,2})\/(\d{1,2}) \d{1,2}:\d{2} (.+?)(?: 거래한 모임원 ?:.*)?$/)
   // 받는 사람 줄이 빠져 '거래한 모임원'을 받는 사람으로 읽는 경우는 읽지 않는다
   if (moimOut && !/^거래한 모임원/.test(moimOut[5].trim())) {

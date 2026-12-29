@@ -5,24 +5,24 @@ const today = '2026-12-22'
 
 describe('parseNotification', () => {
   it('농협 출금: 받는 곳, 잔액, 날짜를 읽는다', () => {
-    const text = '입출금 알림\n농협 출금2원\n12/22 19:34 302-****-3787-01 홍길동 잔액719,866원'
+    const text = '입출금 알림\n농협 출금2원\n12/22 19:34 302-****-0000-01 홍길동 잔액719,866원'
     expect(parseNotification(text, today)).toEqual({
       kind: 'bank', bank: '농협', direction: 'out', amount: 2, counterparty: '홍길동', balance: 719866, date: '2026-12-22',
     })
   })
 
   it('농협 출금: 금액 쉼표와 여러 낱말 받는 곳', () => {
-    const text = '입출금 알림\n농협 출금1,234,000원\n12/05 09:01 302-****-3787-01 관리비 자동이체 잔액10원'
+    const text = '입출금 알림\n농협 출금1,234,000원\n12/05 09:01 302-****-0000-01 관리비 자동이체 잔액10원'
     expect(parseNotification(text, today)).toMatchObject({ direction: 'out', amount: 1234000, counterparty: '관리비 자동이체', date: '2026-12-05' })
   })
 
   it('농협 체크카드 결제도 농협 출금으로 온다', () => {
-    const text = '입출금 알림\n농협 출금5,000원\n12/23 12:50 302-****-3787-01 씨유(CU)대구 잔액714,866원'
+    const text = '입출금 알림\n농협 출금5,000원\n12/23 12:50 302-****-0000-01 씨유(CU)대구 잔액714,866원'
     expect(parseNotification(text, '2026-12-23')).toMatchObject({ kind: 'bank', direction: 'out', amount: 5000, counterparty: '씨유(CU)대구', balance: 714866 })
   })
 
   it('농협 입금', () => {
-    const text = '입출금 알림\n농협 입금1원\n12/22 19:33 302-****-3787-01 파킹통장 잔액719,868원'
+    const text = '입출금 알림\n농협 입금1원\n12/22 19:33 302-****-0000-01 파킹통장 잔액719,868원'
     expect(parseNotification(text, today)).toMatchObject({ kind: 'bank', bank: '농협', direction: 'in', amount: 1, counterparty: '파킹통장' })
   })
 
@@ -67,14 +67,14 @@ describe('parseNotification', () => {
   })
 
   it('카카오 알림톡: 다른 사람이 모임통장 카드로 결제', () => {
-    const text = '[토스뱅크] 체크카드 국내 결제\n손*헌님의 커플통장 카드\n2,600원 결제 | GS25옥산센타점\n잔액 153,414원'
+    const text = '[토스뱅크] 체크카드 국내 결제\n홍*동님의 커플통장 카드\n2,600원 결제 | GS25옥산센타점\n잔액 153,414원'
     expect(parseNotification(text, today)).toEqual({
       kind: 'card', bank: '토스뱅크', card: '커플통장 카드', amount: 2600, merchant: 'GS25옥산센타점', balance: 153414, date: today, cancel: false,
     })
   })
 
   it('카카오 알림톡: 가게 이름에 괄호', () => {
-    const text = '[토스뱅크] 체크카드 국내 결제\n손*헌님의 커플통장 카드\n14,000원 결제 | 씨유(CU)경산중방대로점\n잔액 76,214원'
+    const text = '[토스뱅크] 체크카드 국내 결제\n홍*동님의 커플통장 카드\n14,000원 결제 | 씨유(CU)경산중방대로점\n잔액 76,214원'
     expect(parseNotification(text, today)).toMatchObject({ kind: 'card', card: '커플통장 카드', amount: 14000, merchant: '씨유(CU)경산중방대로점', balance: 76214 })
   })
 
@@ -84,28 +84,28 @@ describe('parseNotification', () => {
 
   it('결제 실패·거절은 읽지 않는다', () => {
     expect(parseNotification('9,000원 결제 실패\n토스뱅크 체크카드 | CU 잔액 100원', today)).toEqual({ kind: 'unparsed' })
-    expect(parseNotification('[토스뱅크] 체크카드 국내 결제 거절\n손*헌님의 커플통장 카드\n2,600원 결제 | GS25\n잔액 100원', today)).toEqual({ kind: 'unparsed' })
+    expect(parseNotification('[토스뱅크] 체크카드 국내 결제 거절\n홍*동님의 커플통장 카드\n2,600원 결제 | GS25\n잔액 100원', today)).toEqual({ kind: 'unparsed' })
   })
 
   it('알림톡 가게 이름에 | 가 있어도 카드 이름은 그대로', () => {
-    const text = '[토스뱅크] 체크카드 국내 결제\n손*헌님의 커플통장 카드\n2,600원 결제 | 기프트카드 | 온라인\n잔액 153,414원'
+    const text = '[토스뱅크] 체크카드 국내 결제\n홍*동님의 커플통장 카드\n2,600원 결제 | 기프트카드 | 온라인\n잔액 153,414원'
     expect(parseNotification(text, today)).toMatchObject({ kind: 'card', card: '커플통장 카드', merchant: '기프트카드 | 온라인' })
   })
 
   it('모임통장 출금 알림톡: 받는 사람, 통장 이름, 날짜를 읽는다', () => {
-    const text = '토스뱅크\n[출금 안내]\n커플통장 모임통장에서 86,000원이 출금됐어요.\n12/20 01:25\n송미정\n거래한 모임원 : 손*헌'
+    const text = '토스뱅크\n[출금 안내]\n커플통장 모임통장에서 86,000원이 출금됐어요.\n12/20 01:25\n김철수\n거래한 모임원 : 홍*동'
     expect(parseNotification(text, today)).toEqual({
-      kind: 'bank', bank: '토스뱅크', direction: 'out', amount: 86000, counterparty: '송미정', balance: null, date: '2026-12-20', account: '커플통장',
+      kind: 'bank', bank: '토스뱅크', direction: 'out', amount: 86000, counterparty: '김철수', balance: null, date: '2026-12-20', account: '커플통장',
     })
   })
 
   it('모임통장 출금 알림톡: 모임원 줄이 없어도 읽는다', () => {
-    const text = '[출금 안내]\n커플통장 모임통장에서 10,000원이 출금됐어요.\n12/20 01:51\n서태선'
-    expect(parseNotification(text, today)).toMatchObject({ kind: 'bank', direction: 'out', amount: 10000, counterparty: '서태선', account: '커플통장' })
+    const text = '[출금 안내]\n커플통장 모임통장에서 10,000원이 출금됐어요.\n12/20 01:51\n이영희'
+    expect(parseNotification(text, today)).toMatchObject({ kind: 'bank', direction: 'out', amount: 10000, counterparty: '이영희', account: '커플통장' })
   })
 
   it('모임통장 출금 알림톡: 받는 사람 줄이 없으면 읽지 않는다', () => {
-    const text = '[출금 안내]\n커플통장 모임통장에서 10,000원이 출금됐어요.\n12/20 01:51\n거래한 모임원 : 손*헌'
+    const text = '[출금 안내]\n커플통장 모임통장에서 10,000원이 출금됐어요.\n12/20 01:51\n거래한 모임원 : 홍*동'
     expect(parseNotification(text, today)).toEqual({ kind: 'unparsed' })
   })
 
