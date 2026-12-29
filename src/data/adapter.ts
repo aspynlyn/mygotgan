@@ -1,5 +1,6 @@
 import type { AuthUser, Household, Snapshot, TableName, Tables } from '../lib/types'
 import type { PushKeys } from '../lib/push'
+import type { InboxEntry } from '../lib/received'
 
 export interface NewHousehold {
   appName: string
@@ -35,6 +36,8 @@ export interface DataAdapter {
   savePushSubscription?(householdId: string, memberId: string, keys: PushKeys): Promise<void>
   /** supabase 전용: 본인 기기들로 시험 알림을 보내고 기기별 결과(푸시 서버 응답 코드)를 받는다 */
   testPush?(): Promise<{ host: string; status: number | null; detail: string }[]>
+  /** supabase 전용: 단축어가 보낸 알림을 최근 것부터 limit 개 받는다 */
+  recentInbox?(householdId: string, limit: number): Promise<InboxEntry[]>
   /** supabase 전용: 이 기기의 결제 알림 구독을 지운다 */
   removePushSubscription?(endpoint: string): Promise<void>
   /** local 전용: 이 기기의 데이터를 모두 지운다 */

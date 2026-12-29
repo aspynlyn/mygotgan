@@ -64,3 +64,35 @@ describe('SupabaseAdapter.upsert', () => {
     expect(calls).toHaveLength(0)
   })
 })
+
+describe('SupabaseAdapter.recentInbox', () => {
+  it('이 가계부의 알림을 받은 시각 역순으로 limit 개 받아 camelCase 로 돌려준다', async () => {
+    const a = new SupabaseAdapter('http://localhost:54321', 'anon-key')
+    const log: unknown[] = []
+    const q = {
+      select: (c: string) => (log.push(['select', c]), q),
+      eq: (k: string, v: string) => (log.push(['eq', k, v]), q),
+      order: (k: string, o: unknown) => (log.push(['order', k, o]), q),
+      limit: async (n: number) => (
+        log.push(['limit', n]),
+        { data: [{ id: 'i1', received_at: '2026-12-29T05:03:00Z', text: '원문', status: 'unparsed', transaction_id: null }], error: null }
+      ),
+    }
+    ;(a as unknown as { sb: unknown }).sb = { from: (t: string) => (log.push(['from', t]), q) }
+    const rows = await a.recentInbox('h', 20)
+    expect(log).toEqual([
+      ['from', 'inbox'],
+      ['select', 'id, received_at, text, status, transaction_id'],
+      ['eq', 'household_id', 'h'],
+      ['order', 'received_at', { ascending: false }],
+      ['limit', 20],
+    ])
+    expect(rows).toEqual([{ id: 'i1', receivedAt: '2026-12-29T05:03:00Z', text: '원문', status: 'unparsed', transactionId: null }])
+  })
+  it('오류는 그대로 던진다', async () => {
+    const a = new SupabaseAdapter('http://localhost:54321', 'anon-key')
+    const q = { select: () => q, eq: () => q, order: () => q, limit: async () => ({ data: null, error: new Error('denied') }) }
+    ;(a as unknown as { sb: unknown }).sb = { from: () => q }
+    await expect(a.recentInbox('h', 20)).rejects.toThrow('denied')
+  })
+})

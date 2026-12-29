@@ -1,6 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Button, Card, Chip, ConfirmDialog, Page, Segmented, TextInput } from '../components/ui'
 import { db } from '../data'
+import { today } from '../lib/period'
+import { inboxStatusLabel, receivedLabel, type InboxEntry } from '../lib/received'
 import { currentSubscription, isStandalone, pushSupported, subscribePush, toKeys } from '../lib/push'
 import { GROUP_LABEL, GROUPS, ROLE_LABEL, ROLES, type AccountRole, type GroupKey } from '../lib/types'
 import { useData, useStore, type RuleTarget } from '../store'
@@ -130,6 +132,7 @@ export function Settings() {
       <RulesCard />
 
       {db.createCollectToken && db.collectUrl && <CollectCard url={db.collectUrl} create={db.createCollectToken.bind(db)} />}
+      {db.recentInbox && <RecentInboxCard householdId={household.id} />}
       {db.savePushSubscription && <PushCard householdId={household.id} memberId={me.id} />}
 
       {db.mode === 'local' && (
@@ -475,6 +478,79 @@ function CollectCard({ url, create }: { url: string; create: () => Promise<strin
       {err && <p className="mt-2 text-[13px] text-danger">{err}</p>}
       <Button tone="soft" full className="mt-3" disabled={busy} onClick={() => void make()}>
         {token ? '키 다시 만들기' : '키 만들기'}
+      </Button>
+    </Card>
+  )
+}
+
+const RECENT_LIMIT = 20
+
+/** 단축어가 보낸 알림 최근 20개와 처리 결과. 알림은 왔는데 기록이 없을 때 원문을 복사해 보낼 수 있게 한다. */
+function RecentInboxCard({ householdId }: { householdId: string }) {
+  const [list, setList] = useState<InboxEntry[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [open, setOpen] = useState<string | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
+
+  const refresh = useCallback(async () => {
+    setBusy(true)
+    setErr(null)
+    try {
+      setList(await db.recentInbox!(householdId, RECENT_LIMIT))
+    } catch (e) {
+      console.error(e)
+      setErr(`알림을 불러오지 못했어요(${e instanceof Error ? e.message : String(e)})`)
+    } finally {
+      setBusy(false)
+    }
+  }, [householdId])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const t = today()
+  return (
+    <Card>
+      <H>최근 받은 알림</H>
+      <P>단축어가 보낸 알림을 어떻게 처리했는지 보여요. 누르면 원문 전체를 보고 복사할 수 있어요.</P>
+      {err && <p className="mt-2 text-[13px] text-danger">{err}</p>}
+      {list && list.length === 0 && <P>아직 받은 알림이 없어요.</P>}
+      {list && list.length > 0 && (
+        <ul className="mt-2 divide-y divide-line">
+          {list.map((e) => {
+            const s = inboxStatusLabel(e)
+            const isOpen = open === e.id
+            return (
+              <li key={e.id} className="py-3">
+                <button className="block w-full text-left" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : e.id)}>
+                  <span className="flex items-center justify-between gap-2 text-[13px]">
+                    <span className={s.alert ? 'font-semibold text-danger' : 'font-semibold text-ink'}>{s.label}</span>
+                    <span className="num shrink-0 text-sub">{receivedLabel(e.receivedAt, t)}</span>
+                  </span>
+                  <span className={`mt-1 block whitespace-pre-line break-words break-keep text-[13px] leading-relaxed text-sub ${isOpen ? '' : 'line-clamp-2'}`}>{e.text}</span>
+                </button>
+                {isOpen && (
+                  <button
+                    onClick={() => {
+                      void navigator.clipboard.writeText(e.text).then(() => {
+                        setCopied(e.id)
+                        setTimeout(() => setCopied(null), 1500)
+                      })
+                    }}
+                    className="-ml-3 mt-1 h-10 rounded-xl px-3 text-[13px] font-semibold text-brand active:bg-fill"
+                  >
+                    {copied === e.id ? '복사됨' : '원문 복사'}
+                  </button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      <Button tone="plain" full className="mt-3" disabled={busy} onClick={() => void refresh()}>
+        {busy ? '불러오는 중' : '새로고침'}
       </Button>
     </Card>
   )

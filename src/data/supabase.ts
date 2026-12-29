@@ -3,6 +3,7 @@ import type { AuthUser, Household, Snapshot, TableName, Tables } from '../lib/ty
 import { fetchAll } from '../lib/paging'
 import type { DataAdapter, NewHousehold } from './adapter'
 import { currentSubscription, type PushKeys } from '../lib/push'
+import type { InboxEntry } from '../lib/received'
 
 // 주의: 이 어댑터는 Supabase 프로젝트가 아직 없어서 실제 DB 로는 돌려보지 못했다.
 // 스키마는 supabase/migrations/0001_init.sql 과 맞춰 두었다.
@@ -44,6 +45,16 @@ export class SupabaseAdapter implements DataAdapter {
     const { data, error } = await this.sb.functions.invoke('push-test', { method: 'POST' })
     if (error) throw error
     return (data as { results: { host: string; status: number | null; detail: string }[] }).results
+  }
+  async recentInbox(householdId: string, limit: number) {
+    const { data, error } = await this.sb
+      .from('inbox')
+      .select('id, received_at, text, status, transaction_id')
+      .eq('household_id', householdId)
+      .order('received_at', { ascending: false })
+      .limit(limit)
+    if (error) throw error
+    return (data ?? []).map((r) => fromRow<InboxEntry>(r))
   }
   async removePushSubscription(endpoint: string) {
     const { error } = await this.sb.from('push_subscriptions').delete().eq('endpoint', endpoint)
