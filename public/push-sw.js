@@ -7,6 +7,7 @@ self.addEventListener('push', (event) => {
     data = { body: event.data ? event.data.text() : '' }
   }
   event.waitUntil(
+    // 아이폰은 알림 아래에 "from 마이곳간"을 붙이니, 제목에는 기록 문장을 바로 넣는다
     self.registration.showNotification(data.title || '마이곳간', {
       body: data.body || '',
       icon: '/icon-192.png',

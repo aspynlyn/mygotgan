@@ -19,6 +19,6 @@ Deno.serve(async (req) => {
   const { data: m, error: mErr } = await sb.from('members').select('id, household_id').eq('user_id', u.user.id).maybeSingle()
   if (mErr) return json(500, { error: mErr.message })
   if (!m) return json(404, { error: 'no household' })
-  const results = await sendPush(sb, m.household_id as string, m.id as string, { title: '마이곳간', body: '시험 알림이에요.', url: '/#/settings' })
+  const results = await sendPush(sb, m.household_id as string, m.id as string, { title: '시험 알림이에요.', body: '', url: '/#/settings' })
   return json(200, { results })
 })
