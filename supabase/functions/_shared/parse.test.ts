@@ -26,6 +26,18 @@ describe('parseNotification', () => {
     expect(parseNotification(text, today)).toMatchObject({ kind: 'bank', bank: '농협', direction: 'in', amount: 1, counterparty: '파킹통장' })
   })
 
+  it('농협 자동출금: 날짜가 앞, 받는 곳은 괄호 안', () => {
+    const text = '입출금 알림\n농협12/28 19:31 302-****-0000-01 자동출금80,000원(건강식품) 잔액19,426원'
+    expect(parseNotification(text, '2026-12-30')).toEqual({
+      kind: 'bank', bank: '농협', direction: 'out', amount: 80000, counterparty: '건강식품', balance: 19426, date: '2026-12-28',
+    })
+  })
+
+  it('농협 자동입금(체크카드 할인)', () => {
+    const text = '입출금 알림\n농협12/29 10:10 302-****-0000-01 자동입금1,000원(NH체크할인) 잔액20,426원'
+    expect(parseNotification(text, '2026-12-30')).toMatchObject({ kind: 'bank', direction: 'in', amount: 1000, counterparty: 'NH체크할인', balance: 20426, date: '2026-12-29' })
+  })
+
   it('토스 입금: 보낸 사람을 읽는다', () => {
     expect(parseNotification('1원 입금\n홍길동 → 내 토스뱅크 통장', today)).toEqual({
       kind: 'bank', bank: '토스뱅크', direction: 'in', amount: 1, counterparty: '홍길동', balance: null, date: today, target: '내 토스뱅크 통장',
