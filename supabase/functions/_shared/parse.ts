@@ -43,6 +43,21 @@ export function parseNotification(text: string, today: string): Parsed {
     }
   }
 
+  // 농협 자동이체·자동입금: "입출금 알림 농협12/28 19:31 302-****-0000-01 자동출금80,000원(건강식품) 잔액19,426원"
+  // 날짜가 앞에 오고, 받는 곳(보낸 곳)은 금액 뒤 괄호 안에 있다.
+  const nhAuto = t.match(/농협 ?(\d{1,2})\/(\d{1,2}) \d{1,2}:\d{2} \S+ (?:자동)?(입금|출금) ?([\d,]+)원 ?\((.+?)\) ?잔액 ?([\d,]+)원/)
+  if (nhAuto) {
+    return {
+      kind: 'bank',
+      bank: '농협',
+      direction: nhAuto[3] === '입금' ? 'in' : 'out',
+      amount: num(nhAuto[4]),
+      counterparty: nhAuto[5].trim(),
+      balance: num(nhAuto[6]),
+      date: withYear(Number(nhAuto[1]), Number(nhAuto[2]), today),
+    }
+  }
+
   // 토스뱅크 카드 결제: "100원 캐시백 9,000원 결제 | 씨유(CU) 대구달성고점 잔액 248,406원(토스뱅크 체크카드)"
   // 첫 줄(제목)은 캐시백 등으로 바뀔 수 있어서 본문만 본다.
   // 취소는 "9,000원 결제 취소 | 가게 …"처럼 "결제" 뒤에 "취소"가 붙는다(토스 알림의 다른 결제 취소와 같은 모양).
